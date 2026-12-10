@@ -108,10 +108,6 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
                 tracing::debug!(duration = ?duration, "Sent pong");
             }
             Update::Pong => {}
-            Update::Stop => {
-                tracing::info!("Stoping..");
-                return Ok(());
-            }
         }
     }
 }

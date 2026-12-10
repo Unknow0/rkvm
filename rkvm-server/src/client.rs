@@ -115,16 +115,29 @@ impl RemoteClient {
                 Ok(())
             })
             .await?;
-
             tracing::trace!(duration = ?start.elapsed(), "Wrote an update");
-            if matches!(update, Update::Stop) {
-                break;
+            if matches!(update, Update::Ping) {
+                let response = time::timeout(rkvm_net::READ_TIMEOUT, Update::decode(&mut stream))
+                    .await
+                    .map_err(|_| Error::Io(io::Error::new(io::ErrorKind::TimedOut,"Ping timeout")))?
+                    .map_err(Error::Io)?;
+                
+                match response {
+                    Update::Pong => {}
+                    _ => {
+                        return Err(Error::Io(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Unexpected update from client",
+                        ))); 
+                    }
+                }
             }
         }
 
         Ok(())
     }
 }
+
 pub enum Client {
     Local(LocalClient),
     Remote(RemoteClient),

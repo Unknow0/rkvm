@@ -37,6 +37,7 @@ impl WriterWindows {
             while let Some((id, event)) = rx.recv().await {
                 if let Err(e) = writer.event(id, event).await {
                     tracing::warn!("Failed to write event {:?}", e);
+                    break;
                 }
             }
         });

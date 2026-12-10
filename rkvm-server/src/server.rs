@@ -191,10 +191,15 @@ pub async fn run(
             }
             disconnect  = disconnect_rx.recv() => {
                 if let Some((idx,addr)) = disconnect {
-                    if static_client_indices.get(&addr.ip()) == Some(&idx) {
-                        clients[idx] = Client::Reserved;
-                    } else {
-                        clients.remove(idx);
+                    if current == idx {
+                        current = 0;
+                    }
+                    if let Some(_) = clients.get(idx) {
+                        if static_client_indices.get(&addr.ip()) == Some(&idx) {
+                            clients[idx] = Client::Reserved;
+                        } else {
+                            clients.remove(idx);
+                        }
                     }
                 }
             }

@@ -53,7 +53,6 @@ async fn main() -> ExitCode {
         }
         // This is needed to properly clean libevdev stuff up.
         result = signal::ctrl_c() => {
-            let _ = w.send(Update::Stop);
             if let Err(err) = result {
                 tracing::error!("Error setting up signal handler: {}", err);
                 return ExitCode::FAILURE;

@@ -144,14 +144,12 @@ async fn process(handle: &ServiceStatusHandle, rx: &mut Receiver<ServiceEvent>) 
                     }
                     Some(ServiceEvent::Restart) => {
                         tracing::info!("Service restarting");
-                        let _ = restart_w.send(Update::Stop);
                     }
                     _ => {}
                 }
             }
         } => Ok(())
     }?;
-    let _ = stream_w.send(Update::Stop);
     Ok(())
 }
 
