@@ -10,12 +10,8 @@ use tokio::time::{Duration, sleep};
 
 const ERROR_PIPE_BUSY: i32 = 231;
 
-pub async fn init<P,S>(config_path: &P) -> Result<(PipeStream, WriterWindowsSimple),Error>
-where
-    P: AsRef<Path> + ?Sized,
-    S: AsyncRead + AsyncRead + Send + Unpin,
-    {
-    let stream = init_stream(&config_path).await?;
+pub async fn init(config_path: &PathBuf) -> Result<(PipeStream, WriterWindowsSimple),Error> {
+    let stream = stream(config_path).await?;
     let writer = WriterWindowsSimple::new();
     Ok((stream, writer))
 }
@@ -32,10 +28,6 @@ async fn stream(config_path: &PathBuf) -> Result<PipeStream,Error> {
     };
     tracing::info!("Pipe connected");
     Ok(PipeStream::new(pipe))
-}
-
-pub fn writers() -> WriterWindowsSimple {
-    
 }
 
 pub struct PipeStream {

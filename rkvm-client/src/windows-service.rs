@@ -3,6 +3,7 @@ mod client;
 mod config;
 mod connection;
 mod windows_daemon;
+mod stream;
 
 use crate::client::{init_tracing, Error, RkvmWriter};
 use crate::windows_daemon::{writer::ClientWriter, client_process::ClientProcess, stream::LockWriter};
@@ -121,13 +122,13 @@ async fn process(handle: &ServiceStatusHandle, rx: &mut Receiver<ServiceEvent>) 
 
     let mut cl:ClientProcess = ClientProcess::new().await?;
 
-    let stream = connection::init_stream(SERVICE_CFG).await?;
+    let config = connection::init_config(SERVICE_CFG).await?;
+    let stream = connection::init_stream(&config).await?;
     let (mut stream_r, mut stream_w) = split(stream);
 
     let srv_update = WriterWindows::new(ClientWriter::new(cl.writer()));
 
     let ping_w = cl.writer();
-    let mut restart_w = cl.writer();
     let span_server = tracing::info_span!("run", stream="server");
     let span_client = tracing::info_span!("run", stream="client");
     set_service_state(&handle, ServiceState::Running, 0)?;

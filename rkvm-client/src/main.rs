@@ -45,7 +45,7 @@ async fn shutdown_signal() -> Result<(), Error> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    init::tracing(&args.log_level, &args.log_file);
+    client::init_tracing(&args.log_level, &args.log_file);
 
     let (stream,writers) = match init::init(&args.config_path).await {
         Ok(result) => result,
