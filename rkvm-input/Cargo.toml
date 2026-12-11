@@ -7,13 +7,12 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+rkvm-net = { path = "../rkvm-net" }
 async-trait = "0.1.89"
-serde = { version = "1.0.117", features = ["derive"] }
-futures = "0.3.8"
-smallvec = { version = "1.10.0", features = ["serde"] }
-tokio = { version = "1.0.1", features = ["fs", "io-util", "net", "sync", "rt", "time", "macros"] }
-thiserror = "1.0.40"
-tracing = "0.1.37"
+serde = { version = "1.0.229", features = ["derive"] }
+tokio = { version = "1.53.1", features = ["fs", "sync", "macros"] }
+thiserror = "2.0.20"
+tracing = "0.1.44"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.52", features = [
@@ -23,16 +22,17 @@ windows = { version = "0.52", features = [
 	"Win32_System_StationsAndDesktops",
 ] }
 [target.'cfg(unix)'.dependencies]
-inotify = "0.10.0"
-libc = "0.2.77"
+futures = "0.3.34"
+inotify = "0.11.5"
+libc = "0.2.189"
 
 [build-dependencies]
-bindgen = "0.65.1"
-cc = "1.0.83"
-pkg-config = "0.3.19"
+bindgen = "0.73.2"
+cc = "1.4.6"
+pkg-config = "0.3.34"
 
 [lib]
 doctest = false
 
 [features]
-abs_profile = []
+have_abs_profile = []

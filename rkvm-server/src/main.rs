@@ -1,13 +1,21 @@
+mod client;
 mod config;
 mod server;
+mod set;
+mod state;
 mod tls;
+mod duration_serde;
+mod stream;
 
 use clap::Parser;
 use config::Config;
 use std::future;
+use std::io::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
+#[cfg(target_os="linux")]
+use tokio::signal::unix::{self, SignalKind};
 use tokio::{fs, signal, time};
 use tracing::subscriber;
 use tracing_subscriber::filter::{EnvFilter, LevelFilter};
@@ -21,6 +29,20 @@ struct Args {
     config_path: PathBuf,
     #[structopt(help = "Shutdown after N seconds", long, short)]
     shutdown_after: Option<u64>,
+}
+
+#[cfg(target_os="linux")]
+async fn shutdown_signal() -> Result<(), Error> {
+    let mut terminate = unix::signal(SignalKind::terminate())?;
+    tokio::select! {
+        result = signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(target_os="windows")]
+async fn shutdown_signal() -> Result<(), Error> {
+    signal::ctrl_c().await
 }
 
 #[tokio::main]
@@ -52,10 +74,20 @@ async fn main() -> ExitCode {
         }
     };
 
-    let acceptor = match tls::configure(&config.certificate, &config.key).await {
-        Ok(acceptor) => acceptor,
-        Err(err) => {
-            tracing::error!("Error configuring TLS: {}", err);
+    let acceptor = match (&config.certificate, &config.key) {
+        (Some(certificate), Some(key)) => match tls::configure(certificate, key).await {
+            Ok(acceptor) => Some(acceptor),
+            Err(err) => {
+                tracing::error!("Error configuring TLS: {}", err);
+                return ExitCode::FAILURE;
+            }
+        },
+        (None, None) => {
+            tracing::warn!("TLS is disabled, all traffic including keystrokes is sent unencrypted");
+            None
+        }
+        _ => {
+            tracing::error!("Error configuring TLS: certificate and key must be set together");
             return ExitCode::FAILURE;
         }
     };
@@ -69,17 +101,15 @@ async fn main() -> ExitCode {
 
     let switch_keys = config.switch_keys.into_iter().map(Into::into).collect();
     let server_goto_keys = config.goto_keys.map(|keys_vec| keys_vec.into_iter().map(Into::into).collect());
-    let propagate_switch_keys = config.propagate_switch_keys.unwrap_or(true);
 
     tokio::select! {
-        result = server::run(config.listen, acceptor, &config.password, &switch_keys, propagate_switch_keys, &server_goto_keys, &config.clients, config.device_allowlist) => {
-            if let Err(err) = result {
-                tracing::error!("Error: {}", err);
-                return ExitCode::FAILURE;
-            }
+        result = server::run(config.listen, acceptor, &config.password, switch_keys, config.propagate_delay, server_goto_keys, config.clients, config.device_allowlist) => {
+            let Err(err) = result;
+            tracing::error!("Error: {}", err);
+
+            return ExitCode::FAILURE;
         }
-        // This is needed to properly clean libevdev stuff up.
-        result = signal::ctrl_c() => {
+        result = shutdown_signal() => {
             if let Err(err) = result {
                 tracing::error!("Error setting up signal handler: {}", err);
                 return ExitCode::FAILURE;

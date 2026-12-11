@@ -1,13 +1,16 @@
 use libc::c_int;
 
-use crate::abs::{AbsAxis, AbsEvent, AbsInfo};
-use crate::convert::Convert;
-use crate::event::Event;
+use rkvm_net::abs::{AbsAxis, AbsEvent, AbsInfo};
+use rkvm_net::bus::BusType;
+use rkvm_net::event::Event;
+use rkvm_net::key::{Key, KeyEvent};
+use rkvm_net::property::Property;
+use rkvm_net::rel::{RelAxis, RelEvent};
+use crate::linux::convert::Convert;
 use crate::linux::glue::{self, input_absinfo};
-use crate::key::{Key, KeyEvent};
-use crate::rel::{RelAxis, RelEvent};
 use crate::linux::uinput::Uinput;
 use crate::linux::evdev::Evdev;
+use crate::linux::registry::{self, Registry, Handle};
 use crate::writer::{DeviceWriter, EventWriter};
 
 use async_trait::async_trait;
@@ -19,21 +22,27 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
 
-pub struct WriterLinux {
-    dev: HashMap<usize,DeviceWriterLinux>,
+pub struct WriterUInput {
+    dev: HashMap<usize,DeviceWriterUInput>,
+    registry: Option<Registry>,
 }
 
-pub struct DeviceWriterLinux {
+pub struct DeviceWriterUInput {
     uinput: Uinput,
+    handle: Option<Handle>,
 }
 
-impl WriterLinux {
-    pub fn new() -> WriterLinux {
-        WriterLinux { dev: HashMap::new()}
+impl WriterUInput {
+    pub fn new() -> WriterUInput {
+        WriterUInput { dev: HashMap::new(), registry: None, }
+    }
+
+    pub fn set_registry(&mut self, registry: Registry) {
+        self.registry = Some(registry);
     }
 }
 
-impl DeviceWriterLinux {
+impl DeviceWriterUInput {
     pub fn path(&self) -> Option<&Path> {
         let path = unsafe { glue::libevdev_uinput_get_devnode(self.uinput.as_ptr()) };
         if path.is_null() {
@@ -50,6 +59,7 @@ impl DeviceWriterLinux {
     pub async fn from_evdev(evdev: &Evdev) -> Result<Self, Error> {
         Ok(Self {
             uinput: Uinput::from_evdev(evdev).await?,
+            handle: None,
         })
     }
 
@@ -103,14 +113,26 @@ impl DeviceWriterLinux {
 }
 
 #[async_trait]
-impl DeviceWriter for WriterLinux {
-    async fn create_device(&mut self, id: usize, name: &CString, vendor: u16, product: u16, version: u16, rel: HashSet<RelAxis>, abs: HashMap<AbsAxis, AbsInfo>, keys: HashSet<Key>, delay: Option<i32>, period: Option<i32>) -> Result<(), Error> {
+impl DeviceWriter for WriterUInput {
+    async fn create_device(&mut self, id: usize, name: &CString, bus_type: BusType, vendor: u16, product: u16, version: u16, rel: HashSet<RelAxis>, abs: HashMap<AbsAxis, AbsInfo>, keys: HashSet<Key>, properties: HashSet<Property>, delay: Option<i32>, period: Option<i32>) -> Result<(), Error> {
         let entry = self.dev.entry(id);
         if let Entry::Occupied(_) = entry {
             return Err(Error::new(ErrorKind::InvalidData, "Server created the same device twice"));
         }
-
         let evdev = Evdev::new()?;
+
+        let raw = match bus_type.to_raw() {
+            Some(raw) => raw,
+            // This kernel's headers don't know this bus, so it has no number to set.
+            None => {
+                tracing::warn!("Unsupported bus type {:?}, using virtual", bus_type);
+                glue::BUS_VIRTUAL as _
+            }
+        };
+
+        unsafe {
+            glue::libevdev_set_id_bustype(evdev.as_ptr(), raw as _);
+        }
         unsafe {
             glue::libevdev_set_id_bustype(evdev.as_ptr(), glue::BUS_VIRTUAL as _);
             glue::libevdev_set_name(evdev.as_ptr(), name.as_ptr());
@@ -121,6 +143,7 @@ impl DeviceWriter for WriterLinux {
         init_rel(&evdev, rel)?;
         init_abs(&evdev, abs)?;
         init_keys(&evdev, keys)?;
+        init_properties(&evdev, properties)?;
         if let Some(value) = delay {
             init_delay(&evdev, &value)?;
         }
@@ -128,9 +151,21 @@ impl DeviceWriter for WriterLinux {
             init_period(&evdev, &value)?;
         }
 
-        entry.or_insert(DeviceWriterLinux::from_evdev(&evdev).await?);
+        let mut device = DeviceWriterUInput::from_evdev(&evdev).await?;
+
+        let path_buf = device.path().map(|p| p.to_path_buf());
+        if let Some(registry) = &self.registry {
+            if let Some(path) = &path_buf {
+                if let Ok(metadata) = tokio::fs::metadata(path).await {
+                    device.handle = registry.register(registry::Entry::from_metadata(&metadata));
+                }
+            }
+        }
+
+        entry.or_insert(device);
         Ok(())
     }
+
     async fn destroy_device(&mut self, id: usize) -> Result<(), Error> {
         if self.dev.remove(&id).is_none() {
             return Err(Error::new(ErrorKind::InvalidData, "Server destroyed a nonexistent device"));
@@ -142,7 +177,7 @@ impl DeviceWriter for WriterLinux {
 }
 
 #[async_trait]
-impl EventWriter for WriterLinux {
+impl EventWriter for WriterUInput {
     async fn event(&mut self, id: usize, event: Event) -> Result<(), Error> {
         let dev = self.dev.get_mut(&id).ok_or_else(|| { Error::new(ErrorKind::InvalidData,"Server sent an event to a nonexistent device",)})?;
         dev.write(&event).await
@@ -210,6 +245,22 @@ fn init_keys(evdev: &Evdev, keys: HashSet<Key>) -> Result<(), Error> {
         let ret = unsafe {
             glue::libevdev_enable_event_code(evdev.as_ptr(), glue::EV_KEY, key as _, ptr::null(),)
         };
+
+        if ret < 0 {
+            return Err(Error::from_raw_os_error(-ret));
+        }
+    }
+
+    Ok(())
+}
+fn init_properties(evdev: &Evdev, properties: HashSet<Property>) -> Result<(),Error> {
+    for property in properties {
+        let property = match property.to_raw() {
+            Some(property) => property,
+            None => continue,
+        };
+
+        let ret = unsafe { glue::libevdev_enable_property(evdev.as_ptr(), property as _) };
 
         if ret < 0 {
             return Err(Error::from_raw_os_error(-ret));

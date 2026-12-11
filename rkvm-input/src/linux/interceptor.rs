@@ -1,41 +1,42 @@
 mod caps;
 
-pub use caps::{AbsCaps, KeyCaps, RelCaps};
+pub use caps::{AbsCaps, KeyCaps, PropertyCaps, RelCaps, Repeat};
 
-use crate::abs::{AbsAxis, AbsInfo, AbsEvent, ToolType};
-use crate::interceptor::{InterceptorPlatform,Repeat};
-use crate::convert::Convert;
+use rkvm_net::LedState;
+use rkvm_net::abs::{AbsAxis, AbsInfo, AbsEvent, ToolType};
+use rkvm_net::bus::BusType;
+use rkvm_net::event::Event;
+use rkvm_net::key::{Key, KeyEvent};
+use rkvm_net::property::Property;
+use rkvm_net::rel::{RelAxis, RelEvent};
+use rkvm_net::sync::SyncEvent;
+
+use crate::linux::convert::Convert;
 use crate::device::DeviceSpec;
 use crate::linux::evdev::Evdev;
-use crate::event::Event;
 use crate::linux::glue;
-use crate::key::{Key, KeyEvent};
 use crate::linux::registry::{Entry, Handle, Registry};
-use crate::linux::writer::DeviceWriterLinux;
-use crate::rel::{RelAxis, RelEvent};
-use crate::sync::SyncEvent;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CStr;
-use std::fs;
 use std::io::{Error, ErrorKind};
 use std::mem::MaybeUninit;
 use std::path::Path;
 use thiserror::Error;
 
-pub struct InterceptorLinux {
+pub struct Interceptor {
     evdev: Evdev,
-    writer: DeviceWriterLinux,
+    bus_type: BusType,
     // The state of `read` is stored here to make it cancel safe.
     events: VecDeque<Event>,
-    writing: Option<(u16, u16, i32)>,
     dropped: bool,
 
+    supports_led: bool,
+
     _reader_handle: Handle,
-    _writer_handle: Handle,
 }
 
-impl InterceptorLinux {
+impl Interceptor {
     #[tracing::instrument(skip(registry, device_allowlist))]
     pub(crate) async fn open(path: &Path, registry: &Registry, device_allowlist: &[DeviceSpec]) -> Result<Self, OpenError> {
         let evdev = Evdev::open(path).await?;
@@ -49,6 +50,13 @@ impl InterceptorLinux {
 				return Err(OpenError::NotMatchingAllowlist);
 			}
 		}
+
+        // Reject the device before creating a clone of it, so that we don't have to destroy one.
+        let bus_type = unsafe { glue::libevdev_get_id_bustype(evdev.as_ptr()) } as u16;
+        let Some(bus_type) = BusType::from_raw(bus_type) else {
+            return Err(OpenError::BusType(bus_type));
+        };
+
         let metadata = evdev.file().unwrap().get_ref().metadata()?;
 
         let reader_handle = registry
@@ -79,9 +87,9 @@ impl InterceptorLinux {
 
             if (min != 0 || max != 0) && max < min {
                 tracing::warn!(
-                    min = %min,
-                    max = max,
-                    axis = i,
+                    %min,
+                    %max,
+                    axis = %i,
                     "Detected nonsense min and max values for absolute axis, disabling it",
                 );
 
@@ -92,10 +100,6 @@ impl InterceptorLinux {
                     return Err(Error::from_raw_os_error(-ret).into());
                 }
             }
-        }
-
-        unsafe {
-            glue::libevdev_set_id_bustype(evdev.as_ptr(), glue::BUS_VIRTUAL as _);
         }
 
         let ret =
@@ -116,25 +120,19 @@ impl InterceptorLinux {
             return Err(err);
         }
 
-        let writer = DeviceWriterLinux::from_evdev(&evdev).await?;
-        let path = writer
-            .path()
-            .ok_or_else(|| Error::new(ErrorKind::Other, "No syspath for writer"))?;
-
-        let metadata = fs::metadata(path)?;
-        let writer_handle = registry
-            .register(Entry::from_metadata(&metadata))
-            .ok_or_else(|| Error::new(ErrorKind::Other, "Writer already registered"))?;
+        let supports_led = unsafe { glue::libevdev_has_event_code(evdev.as_ptr(), glue::EV_LED, glue::LED_NUML) }
+            + unsafe { glue::libevdev_has_event_code(evdev.as_ptr(), glue::EV_LED, glue::LED_CAPSL) }
+            + unsafe { glue::libevdev_has_event_code(evdev.as_ptr(), glue::EV_LED, glue::LED_SCROLLL) } == 3;
 
         Ok(Self {
             evdev,
-            writer,
+            bus_type,
             events: VecDeque::new(),
             dropped: false,
-            writing: None,
+
+            supports_led: supports_led,
 
             _reader_handle: reader_handle,
-            _writer_handle: writer_handle,
         })
     }
 
@@ -176,17 +174,8 @@ impl InterceptorLinux {
             }
         }
     }
-}
 
-impl InterceptorPlatform for InterceptorLinux {
-    #[tracing::instrument(fields(path = ?self.writer.path()), skip(self))]
-    async fn read(&mut self) -> Result<Event, Error> {
-        if let Some((r#type, code, value)) = self.writing {
-            tracing::trace!("Resuming interrupted write");
-
-            self.writer.write_raw(r#type, code, value).await?;
-            self.writing = None;
-        }
+    pub async fn read(&mut self) -> Result<Event, Error> {
 
         while !matches!(self.events.back(), Some(Event::Sync(SyncEvent::All))) {
             let (r#type, code, value) = self.read_raw().await?;
@@ -238,90 +227,80 @@ impl InterceptorPlatform for InterceptorLinux {
                 self.events.push_back(event);
                 continue;
             }
-
-            self.writing = Some((r#type, code, value));
-            self.writer.write_raw(r#type, code, value).await?;
-            self.writing = None;
         }
 
         Ok(self.events.pop_front().unwrap())
     }
 
-    async fn write(&mut self, event: &Event) -> Result<(), Error> {
-        self.writer.write(event).await
-    }
-
-    fn name(&self) -> &CStr {
+    pub fn name(&self) -> &CStr {
 		self.evdev.name()
     }
 
-    fn vendor(&self) -> u16 {
+    pub fn vendor(&self) -> u16 {
 		self.evdev.vendor()
     }
 
-    fn product(&self) -> u16 {
+    pub fn product(&self) -> u16 {
 		self.evdev.product()
     }
 
-    fn version(&self) -> u16 {
+    pub fn version(&self) -> u16 {
 		self.evdev.version()
     }
-
-    fn rel(&self) -> HashSet<RelAxis> {
-        RelCaps::new(self).collect::<HashSet<_>>()
+    
+    pub fn bus_type(&self) -> BusType {
+        self.bus_type
     }
 
-    fn abs(&self) -> HashMap<AbsAxis, AbsInfo> {
-        AbsCaps::new(self).collect::<HashMap<_,_>>()
+    pub fn rel(&self) -> HashSet<RelAxis> {
+        RelCaps::new(self).collect()
     }
 
-    fn key(&self) -> HashSet<Key> {
-        KeyCaps::new(self).collect::<HashSet<_>>()
+    pub fn abs(&self) -> HashMap<AbsAxis, AbsInfo> {
+        AbsCaps::new(self).collect()
     }
 
-    fn repeat(&self) -> Repeat {
-        let has = unsafe {
-            glue::libevdev_has_event_code(self.evdev.as_ptr(), glue::EV_REP, glue::REP_DELAY)
-                == 1
-        };
+    pub fn key(&self) -> HashSet<Key> {
+        KeyCaps::new(self).collect()
+    }
 
-        let delay = if has {
-            Some(unsafe {
-                glue::libevdev_get_event_value(
-                    self.evdev.as_ptr(),
-                    glue::EV_REP,
-                    glue::REP_DELAY,
-                )
-            })
-        } else {
-            None
-        };
+    pub fn property(&self) -> HashSet<Property> {
+        PropertyCaps::new(self).collect()
+    }
 
-        let has = unsafe {
-            glue::libevdev_has_event_code(
-                self.evdev.as_ptr(),
-                glue::EV_REP,
-                glue::REP_PERIOD,
-            ) == 1
-        };
+    pub fn repeat(&self) -> Repeat {
+        Repeat::new(self)
+    }
 
-        let period = if has {
-            Some(unsafe {
-                glue::libevdev_get_event_value(
-                    self.evdev.as_ptr(),
-                    glue::EV_REP,
-                    glue::REP_PERIOD,
-                )
-            })
-        } else {
-            None
-        };
+    pub fn supports_led(&self) -> bool {
+        self.supports_led
+    }
 
-        Repeat { delay, period }
+    pub async fn write_led(&self, leds: &LedState) -> Result<(),Error> {
+        let ret = unsafe {
+            glue::libevdev_kernel_set_led_values(self.evdev.as_ptr(),
+                glue::LED_NUML, led_value(leds.num_lock),
+                glue::LED_CAPSL, led_value(leds.caps_lock),
+                glue::LED_SCROLLL, led_value(leds.scroll_lock),
+                -1)
+        };
+        if ret < 0 {
+            return Err(Error::from_raw_os_error(-ret).into());
+        }
+        Ok(())
     }
 }
 
-unsafe impl Send for InterceptorLinux {}
+
+fn led_value(on: bool) -> glue::libevdev_led_value {
+	if on {
+		glue::libevdev_led_value_LIBEVDEV_LED_ON
+	} else {
+		glue::libevdev_led_value_LIBEVDEV_LED_OFF
+	}
+} 
+
+unsafe impl Send for Interceptor {}
 
 #[derive(Error, Debug)]
 pub(crate) enum OpenError {
@@ -329,6 +308,8 @@ pub(crate) enum OpenError {
     NotAppliable,
 	#[error("Device doesn't match allowlist")]
 	NotMatchingAllowlist,
+    #[error("Unknown bus type {0:#x}")]
+    BusType(u16),
     #[error(transparent)]
     Io(#[from] Error),
 }

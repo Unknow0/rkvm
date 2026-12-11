@@ -1,3 +1,4 @@
+use std::io::{Error, ErrorKind};
 use std::sync::{LazyLock};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
@@ -12,8 +13,8 @@ use windows::{
 
 static TX:LazyLock<Sender<INPUT>> = LazyLock::new(|| create());
 
-pub fn send_input(input:INPUT) {
-    TX.send(input).unwrap()
+pub fn send_input(input:INPUT) -> Result<(),Error> {
+    TX.send(input).map_err(|_| Error::from(ErrorKind::NotConnected))
 }
 
 fn create() -> Sender<INPUT> {

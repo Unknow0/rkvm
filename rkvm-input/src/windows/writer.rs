@@ -1,7 +1,9 @@
-use crate::abs::{AbsAxis, AbsInfo, AbsEvent};
-use crate::event::Event;
-use crate::key::{Key, KeyEvent};
-use crate::rel::{RelAxis, RelEvent};
+use rkvm_net::abs::{AbsAxis, AbsInfo, AbsEvent};
+use rkvm_net::bus::BusType;
+use rkvm_net::event::Event;
+use rkvm_net::key::{Key, KeyEvent};
+use rkvm_net::property::Property;
+use rkvm_net::rel::{RelAxis, RelEvent};
 use crate::writer::{DeviceWriter, EventWriter};
 
 use crate::windows::key_repeater::KeyRepeater;
@@ -37,6 +39,7 @@ impl WriterWindows {
             while let Some((id, event)) = rx.recv().await {
                 if let Err(e) = writer.event(id, event).await {
                     tracing::warn!("Failed to write event {:?}", e);
+                    break;
                 }
             }
         });
@@ -109,7 +112,7 @@ impl DeviceWriterWindows {
 
 #[async_trait]
 impl DeviceWriter for WriterWindows {
-    async fn create_device(&mut self, id: usize, _name: &CString, _vendor: u16, _product: u16, _version: u16, rel: HashSet<RelAxis>, abs: HashMap<AbsAxis, AbsInfo>, _keys: HashSet<Key>, delay: Option<i32>, period: Option<i32>) -> Result<(), Error> {
+    async fn create_device(&mut self, id: usize, _name: &CString, _bus_type: BusType, _vendor: u16, _product: u16, _version: u16, rel: HashSet<RelAxis>, abs: HashMap<AbsAxis, AbsInfo>, _keys: HashSet<Key>, _properties: HashSet<Property>, delay: Option<i32>, period: Option<i32>) -> Result<(), Error> {
         let entry = self.dev.entry(id);
         if let Entry::Occupied(_) = entry {
             return Err(Error::new(ErrorKind::InvalidData, "Server created the same device twice"));

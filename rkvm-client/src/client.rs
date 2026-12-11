@@ -4,10 +4,10 @@ use rkvm_net::version::Version;
 use rkvm_net::Update;
 
 use async_trait::async_trait;
-use std::fs::{rename, OpenOptions};
 use std::io::{self, stdout, BufWriter};
-use std::path::Path;
+use std::fs::{rename, OpenOptions};
 use std::time::Instant;
+use std::path::Path;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::time;
@@ -16,12 +16,15 @@ use tracing_subscriber::{fmt, Registry,EnvFilter};
 use tracing_subscriber::fmt::time::LocalTime;
 use tracing_subscriber::prelude::*;
 
+
 #[derive(Error, Debug)]
 pub enum Error {
     #[error("Network error: {0}")]
     Network(io::Error),
     #[error("Io error: {0}")]
     Io(#[from] io::Error),
+    #[error(transparent)]
+    RustlsPem(#[from] rustls::pki_types::pem::Error),
     #[error(transparent)]
     Rustls(#[from] rustls::Error),
     #[error("Toml error: {0}")]
@@ -90,8 +93,8 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
         start = Instant::now();
 
         match update {
-            Update::CreateDevice { id,name,vendor,product,version,rel,abs,keys,delay,period,} => {
-                handler.create_device(id, &name, vendor, product, version, rel, abs, keys, delay, period).await?;
+            Update::CreateDevice { id,name, bus_type,vendor,product,version,rel,abs,keys,properties,delay,period,} => {
+                handler.create_device(id, &name, bus_type, vendor, product, version, rel, abs, keys, properties, delay, period).await?;
                 tracing::info!(id = %id, name = ?name, vendor = %vendor, product = %product, version = %version, "Created new device");
             }
             Update::DestroyDevice { id } => {
@@ -105,13 +108,9 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
             Update::Ping => {
                 writer.send(Update::Pong).await?;
                 let duration = start.elapsed();
-                tracing::debug!(duration = ?duration, "Sent pong");
+                tracing::debug!(?duration, "Sent pong");
             }
             Update::Pong => {}
-            Update::Stop => {
-                tracing::info!("Stoping..");
-                return Ok(());
-            }
         }
     }
 }

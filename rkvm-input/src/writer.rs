@@ -1,7 +1,10 @@
-use crate::abs::{AbsAxis, AbsInfo};
-use crate::event::Event;
-use crate::key::Key;
-use crate::rel::RelAxis;
+use rkvm_net::abs::{AbsAxis, AbsInfo};
+use rkvm_net::bus::BusType;
+use rkvm_net::event::Event;
+use rkvm_net::key::Key;
+use rkvm_net::property::Property;
+use rkvm_net::rel::RelAxis;
+
 
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
@@ -14,9 +17,10 @@ pub trait EventWriter {
 }
 #[async_trait]
 pub trait DeviceWriter: EventWriter {
-    async fn create_device(&mut self, id: usize, name: &CString, vendor: u16, product: u16, version: u16, rel: HashSet<RelAxis>, abs: HashMap<AbsAxis, AbsInfo>, keys: HashSet<Key>, delay: Option<i32>, period: Option<i32>) -> Result<(), Error>;
+    async fn create_device(&mut self, id: usize, name: &CString, bus_type: BusType, vendor: u16, product: u16, version: u16, rel: HashSet<RelAxis>, abs: HashMap<AbsAxis, AbsInfo>, keys: HashSet<Key>, properties: HashSet<Property>, delay: Option<i32>, period: Option<i32>) -> Result<(), Error>;
     async fn destroy_device(&mut self, id: usize) -> Result<(), Error>;
 }
+
 
 #[async_trait]
 impl<T> EventWriter for Box<T>
@@ -32,8 +36,8 @@ impl<T> DeviceWriter for Box<T>
 where
     T: DeviceWriter + ?Sized + Send,
 {
-    async fn create_device(&mut self, id: usize, name: &CString, vendor: u16, product: u16, version: u16, rel: HashSet<RelAxis>, abs: HashMap<AbsAxis, AbsInfo>, keys: HashSet<Key>, delay: Option<i32>, period: Option<i32>) -> Result<(), Error> {
-        (**self).create_device(id, name, vendor, product, version, rel, abs, keys, delay, period).await
+    async fn create_device(&mut self, id: usize, name: &CString, bus_type: BusType, vendor: u16, product: u16, version: u16, rel: HashSet<RelAxis>, abs: HashMap<AbsAxis, AbsInfo>, keys: HashSet<Key>, properties: HashSet<Property>, delay: Option<i32>, period: Option<i32>) -> Result<(), Error> {
+        (**self).create_device(id, name, bus_type, vendor, product, version, rel, abs, keys, properties, delay, period).await
     }
     async fn destroy_device(&mut self, id: usize) -> Result<(), Error> {
         (**self).destroy_device(id).await

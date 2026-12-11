@@ -1,8 +1,10 @@
 use crate::writer::{DeviceWriter, EventWriter};
-use crate::abs::{AbsAxis, AbsInfo, AbsEvent};
-use crate::event::Event;
-use crate::key::{Key, KeyEvent,Keyboard, Button};
-use crate::rel::{RelAxis, RelEvent};
+use rkvm_net::abs::{AbsAxis, AbsInfo, AbsEvent};
+use rkvm_net::bus::BusType;
+use rkvm_net::event::Event;
+use rkvm_net::key::{Key, KeyEvent,Keyboard, Button};
+use rkvm_net::property::Property;
+use rkvm_net::rel::{RelAxis, RelEvent};
 
 use crate::windows::injector::send_input;
 
@@ -24,7 +26,7 @@ impl WriterWindowsSimple {
 
 #[async_trait]
 impl DeviceWriter for WriterWindowsSimple {
-    async fn create_device(&mut self, _id: usize, _name: &CString, _vendor: u16, _product: u16, _version: u16, _rel: HashSet<RelAxis>, _abs: HashMap<AbsAxis, AbsInfo>, _keys: HashSet<Key>, _delay: Option<i32>, _period: Option<i32>) -> Result<(), Error> {
+    async fn create_device(&mut self, _id: usize, _name: &CString, _bus_type: BusType, _vendor: u16, _product: u16, _version: u16, _rel: HashSet<RelAxis>, _abs: HashMap<AbsAxis, AbsInfo>, _keys: HashSet<Key>, _property: HashSet<Property>, _delay: Option<i32>, _period: Option<i32>) -> Result<(), Error> {
         Ok(())
     }
     async fn destroy_device(&mut self, _id: usize) -> Result<(), Error> {
@@ -38,18 +40,18 @@ impl EventWriter for WriterWindowsSimple {
         match event {
             Event::Key(KeyEvent { key, down }) => {
                 match key {
-                    Key::Key(k) => send_key(k, down),
-                    Key::Button(b) => button(b, down),
+                    Key::Key(k) => send_key(k, down)?,
+                    Key::Button(b) => button(b, down)?,
                 }
             }
             Event::Rel(RelEvent { axis, value }) => {
                 match axis {
-                    RelAxis::X => mouse_move(false, value, 0),
-                    RelAxis::Y => mouse_move(false, 0, value),
-                    RelAxis::Wheel => mouse_data(MOUSEEVENTF_WHEEL, value*120),
-                    RelAxis::HWheel => mouse_data(MOUSEEVENTF_HWHEEL, value*120),
-                    RelAxis::WheelHiRes => mouse_data(MOUSEEVENTF_WHEEL, value),
-                    RelAxis::HWheelHiRes => mouse_data(MOUSEEVENTF_HWHEEL, value),
+                    RelAxis::X => mouse_move(false, value, 0)?,
+                    RelAxis::Y => mouse_move(false, 0, value)?,
+                    RelAxis::Wheel => mouse_data(MOUSEEVENTF_WHEEL, value*120)?,
+                    RelAxis::HWheel => mouse_data(MOUSEEVENTF_HWHEEL, value*120)?,
+                    RelAxis::WheelHiRes => mouse_data(MOUSEEVENTF_WHEEL, value)?,
+                    RelAxis::HWheelHiRes => mouse_data(MOUSEEVENTF_HWHEEL, value)?,
                     _ => tracing::warn!("Axe not handled: {:?}", axis),
                 }
             }
@@ -57,8 +59,8 @@ impl EventWriter for WriterWindowsSimple {
                 match event {
                     AbsEvent::Axis { axis, value } => {
                             match axis {
-                                AbsAxis::X => mouse_move(true, value, 0),
-                                AbsAxis::Y => mouse_move(true, 0, value),
+                                AbsAxis::X => mouse_move(true, value, 0)?,
+                                AbsAxis::Y => mouse_move(true, 0, value)?,
                                 _ => tracing::warn!("Abs Axis not handled: {:?}", axis)
                             }
                     }
@@ -72,7 +74,7 @@ impl EventWriter for WriterWindowsSimple {
     }
 }
 
-pub fn send_key(key: Keyboard, down: bool) {
+pub fn send_key(key: Keyboard, down: bool) -> Result<(),Error> {
     if let Some((scan, extended)) = map_key_to_scancode(key) {
         let mut flags = KEYEVENTF_SCANCODE;
         if !down { flags |= KEYEVENTF_KEYUP; }
@@ -89,11 +91,13 @@ pub fn send_key(key: Keyboard, down: bool) {
                     dwExtraInfo: 0,
                 },
             },
-        });
+        })
+    } else {
+        Ok(())
     }
 }
 
-fn button(button: Button, down: bool) {
+fn button(button: Button, down: bool) -> Result<(), Error> {
     if let Some((flags, mousedata)) = map_button(button, down) {
         send_input(INPUT {
             r#type: INPUT_MOUSE,
@@ -108,10 +112,12 @@ fn button(button: Button, down: bool) {
                 },
             },
         })
+    } else {
+        Ok(())
     }
 }
 
-fn mouse_move(abs: bool, dx: i32, dy: i32) {
+fn mouse_move(abs: bool, dx: i32, dy: i32) -> Result<(),Error> {
     let mut flags = MOUSEEVENTF_MOVE;
     if abs {
         flags |= MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
@@ -131,7 +137,7 @@ fn mouse_move(abs: bool, dx: i32, dy: i32) {
     })
 }
 
-fn mouse_data(flags: MOUSE_EVENT_FLAGS, delta: i32) {
+fn mouse_data(flags: MOUSE_EVENT_FLAGS, delta: i32) -> Result<(),Error> {
      send_input(INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
