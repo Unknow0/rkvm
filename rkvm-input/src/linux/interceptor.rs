@@ -1,18 +1,21 @@
 mod caps;
 
-pub use caps::{AbsCaps, KeyCaps, RelCaps};
+pub use caps::{AbsCaps, KeyCaps, PropertyCaps, RelCaps, Repeat};
 
 use rkvm_net::LedState;
 use rkvm_net::abs::{AbsAxis, AbsInfo, AbsEvent, ToolType};
+use rkvm_net::bus::BusType;
+use rkvm_net::event::Event;
+use rkvm_net::key::{Key, KeyEvent};
+use rkvm_net::property::Property;
+use rkvm_net::rel::{RelAxis, RelEvent};
+use rkvm_net::sync::SyncEvent;
+
 use crate::linux::convert::Convert;
 use crate::device::DeviceSpec;
 use crate::linux::evdev::Evdev;
-use rkvm_net::event::Event;
 use crate::linux::glue;
-use rkvm_net::key::{Key, KeyEvent};
 use crate::linux::registry::{Entry, Handle, Registry};
-use rkvm_net::rel::{RelAxis, RelEvent};
-use rkvm_net::sync::SyncEvent;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CStr;
@@ -23,6 +26,7 @@ use thiserror::Error;
 
 pub struct Interceptor {
     evdev: Evdev,
+    bus_type: BusType,
     // The state of `read` is stored here to make it cancel safe.
     events: VecDeque<Event>,
     dropped: bool,
@@ -46,6 +50,13 @@ impl Interceptor {
 				return Err(OpenError::NotMatchingAllowlist);
 			}
 		}
+
+        // Reject the device before creating a clone of it, so that we don't have to destroy one.
+        let bus_type = unsafe { glue::libevdev_get_id_bustype(evdev.as_ptr()) } as u16;
+        let Some(bus_type) = BusType::from_raw(bus_type) else {
+            return Err(OpenError::BusType(bus_type));
+        };
+
         let metadata = evdev.file().unwrap().get_ref().metadata()?;
 
         let reader_handle = registry
@@ -76,9 +87,9 @@ impl Interceptor {
 
             if (min != 0 || max != 0) && max < min {
                 tracing::warn!(
-                    min = %min,
-                    max = max,
-                    axis = i,
+                    %min,
+                    %max,
+                    axis = %i,
                     "Detected nonsense min and max values for absolute axis, disabling it",
                 );
 
@@ -89,10 +100,6 @@ impl Interceptor {
                     return Err(Error::from_raw_os_error(-ret).into());
                 }
             }
-        }
-
-        unsafe {
-            glue::libevdev_set_id_bustype(evdev.as_ptr(), glue::BUS_VIRTUAL as _);
         }
 
         let ret =
@@ -119,6 +126,7 @@ impl Interceptor {
 
         Ok(Self {
             evdev,
+            bus_type,
             events: VecDeque::new(),
             dropped: false,
 
@@ -239,58 +247,29 @@ impl Interceptor {
     pub fn version(&self) -> u16 {
 		self.evdev.version()
     }
+    
+    pub fn bus_type(&self) -> BusType {
+        self.bus_type
+    }
 
     pub fn rel(&self) -> HashSet<RelAxis> {
-        RelCaps::new(self).collect::<HashSet<_>>()
+        RelCaps::new(self).collect()
     }
 
     pub fn abs(&self) -> HashMap<AbsAxis, AbsInfo> {
-        AbsCaps::new(self).collect::<HashMap<_,_>>()
+        AbsCaps::new(self).collect()
     }
 
     pub fn key(&self) -> HashSet<Key> {
-        KeyCaps::new(self).collect::<HashSet<_>>()
+        KeyCaps::new(self).collect()
+    }
+
+    pub fn property(&self) -> HashSet<Property> {
+        PropertyCaps::new(self).collect()
     }
 
     pub fn repeat(&self) -> Repeat {
-        let has = unsafe {
-            glue::libevdev_has_event_code(self.evdev.as_ptr(), glue::EV_REP, glue::REP_DELAY)
-                == 1
-        };
-
-        let delay = if has {
-            Some(unsafe {
-                glue::libevdev_get_event_value(
-                    self.evdev.as_ptr(),
-                    glue::EV_REP,
-                    glue::REP_DELAY,
-                )
-            })
-        } else {
-            None
-        };
-
-        let has = unsafe {
-            glue::libevdev_has_event_code(
-                self.evdev.as_ptr(),
-                glue::EV_REP,
-                glue::REP_PERIOD,
-            ) == 1
-        };
-
-        let period = if has {
-            Some(unsafe {
-                glue::libevdev_get_event_value(
-                    self.evdev.as_ptr(),
-                    glue::EV_REP,
-                    glue::REP_PERIOD,
-                )
-            })
-        } else {
-            None
-        };
-
-        Repeat { delay, period }
+        Repeat::new(self)
     }
 
     pub fn supports_led(&self) -> bool {
@@ -323,17 +302,14 @@ fn led_value(on: bool) -> glue::libevdev_led_value {
 
 unsafe impl Send for Interceptor {}
 
-pub struct Repeat {
-    pub delay: Option<i32>,
-    pub period: Option<i32>,
-}
-
 #[derive(Error, Debug)]
 pub(crate) enum OpenError {
     #[error("Not appliable")]
     NotAppliable,
 	#[error("Device doesn't match allowlist")]
 	NotMatchingAllowlist,
+    #[error("Unknown bus type {0:#x}")]
+    BusType(u16),
     #[error(transparent)]
     Io(#[from] Error),
 }

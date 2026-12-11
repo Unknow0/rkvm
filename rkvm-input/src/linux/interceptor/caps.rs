@@ -1,9 +1,12 @@
+
 use rkvm_net::abs::{AbsAxis, AbsInfo};
+use rkvm_net::key::Key;
+use rkvm_net::property::Property;
+use rkvm_net::rel::RelAxis;
+
 use crate::linux::convert::Convert;
 use crate::linux::glue;
 use crate::linux::interceptor::Interceptor;
-use rkvm_net::key::Key;
-use rkvm_net::rel::RelAxis;
 
 pub struct RelCaps<'a> {
     current: u16,
@@ -153,5 +156,91 @@ impl Iterator for KeyCaps<'_> {
         }
 
         None
+    }
+}
+
+pub struct PropertyCaps<'a> {
+    current: u16,
+    interceptor: &'a Interceptor,
+}
+
+impl<'a> PropertyCaps<'a> {
+    pub(super) fn new(interceptor: &'a Interceptor) -> Self {
+        Self {
+            current: 0,
+            interceptor,
+        }
+    }
+}
+
+impl Iterator for PropertyCaps<'_> {
+    type Item = Property;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.current < glue::INPUT_PROP_CNT as _ {
+            let has = unsafe {
+                glue::libevdev_has_property(self.interceptor.evdev.as_ptr(), self.current as _) == 1
+            };
+
+            self.current += 1;
+
+            if !has {
+                continue;
+            }
+
+            if let Some(property) = Property::from_raw(self.current - 1) {
+                return Some(property);
+            }
+        }
+
+        None
+    }
+}
+
+pub struct Repeat {
+    pub delay: Option<i32>,
+    pub period: Option<i32>,
+}
+
+impl Repeat {
+    pub(super) fn new(interceptor: &Interceptor) -> Self {
+        let has = unsafe {
+            glue::libevdev_has_event_code(interceptor.evdev.as_ptr(), glue::EV_REP, glue::REP_DELAY)
+                == 1
+        };
+
+        let delay = if has {
+            Some(unsafe {
+                glue::libevdev_get_event_value(
+                    interceptor.evdev.as_ptr(),
+                    glue::EV_REP,
+                    glue::REP_DELAY,
+                )
+            })
+        } else {
+            None
+        };
+
+        let has = unsafe {
+            glue::libevdev_has_event_code(
+                interceptor.evdev.as_ptr(),
+                glue::EV_REP,
+                glue::REP_PERIOD,
+            ) == 1
+        };
+
+        let period = if has {
+            Some(unsafe {
+                glue::libevdev_get_event_value(
+                    interceptor.evdev.as_ptr(),
+                    glue::EV_REP,
+                    glue::REP_PERIOD,
+                )
+            })
+        } else {
+            None
+        };
+
+        Self { delay, period }
     }
 }

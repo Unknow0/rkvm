@@ -10,7 +10,17 @@ use tokio::time::{Duration, sleep};
 
 const ERROR_PIPE_BUSY: i32 = 231;
 
-pub async fn stream(config_path: &PathBuf) -> Result<PipeStream,Error> {
+pub async fn init<P,S>(config_path: &P) -> Result<(PipeStream, WriterWindowsSimple),Error>
+where
+    P: AsRef<Path> + ?Sized,
+    S: AsyncRead + AsyncRead + Send + Unpin,
+    {
+    let stream = init_stream(&config_path).await?;
+    let writer = WriterWindowsSimple::new();
+    Ok((stream, writer))
+}
+
+async fn stream(config_path: &PathBuf) -> Result<PipeStream,Error> {
     let pipe = loop {
         match ClientOptions::new().open(config_path.clone())  {
             Ok(client) => break client,
@@ -25,7 +35,7 @@ pub async fn stream(config_path: &PathBuf) -> Result<PipeStream,Error> {
 }
 
 pub fn writers() -> WriterWindowsSimple {
-    WriterWindowsSimple::new()
+    
 }
 
 pub struct PipeStream {

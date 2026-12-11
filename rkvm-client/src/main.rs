@@ -4,16 +4,18 @@ mod init;
 mod connection;
 #[cfg(any(target_os="linux",not(feature="windows-service")))]
 mod config;
-
-use rkvm_net::Update;
-
-use client::{init_tracing,RkvmWriter};
+#[cfg(any(target_os="linux",not(feature="windows-service")))]
+mod stream;
 
 use clap::Parser;
 use std::path::PathBuf;
+use std::io::Error;
 use std::process::ExitCode;
+
 use tokio::io::split;
 use tokio::signal;
+#[cfg(target_os="linux")]
+use tokio::signal::unix::{self, SignalKind};
 
 #[derive(Parser)]
 #[structopt(name = "rkvm-client", about = "The rkvm client application")]
@@ -26,23 +28,49 @@ struct Args {
     log_file: Option<PathBuf>,
 }
 
+#[cfg(target_os="linux")]
+async fn shutdown_signal() -> Result<(), Error> {
+    let mut terminate = unix::signal(SignalKind::terminate())?;
+    tokio::select! {
+        result = signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(target_os="windows")]
+async fn shutdown_signal() -> Result<(), Error> {
+    signal::ctrl_c()
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    init_tracing(&args.log_level, &args.log_file);
+    init::tracing(&args.log_level, &args.log_file);
 
-    tracing::info!("Client starting...");
-    let stream = match init::stream(&args.config_path).await {
-        Ok(stream) => stream,
-        Err(e) => {
-            tracing::error!("Failed to open stream {}", e);
+    let (stream,writers) = match init::init(&args.config_path).await {
+        Ok(result) => result,
+        Err(err) => {
+            tracing::error!("Error Failed to init: {}", err);
             return ExitCode::FAILURE;
         }
     };
+/*
+    // Set up before connecting, so that misconfiguration is reported right away.
+    match &config.output {
+        config::Output::Uinput => run(&config, connector, Uinput::new()).await,
+        config::Output::Usb(usb) => {
+            let usb = match Usb::new(usb).await {
+                Ok(usb) => usb,
+                Err(err) => {
+                    tracing::error!("Error setting up USB gadget: {}", err);
+                    return ExitCode::FAILURE;
+                }
+            };
 
-
-    let writers = init::writers();
-
+            run(&config, connector, usb).await
+        }
+    }
+ */
     let (mut r, mut w) = split(stream);
     tokio::select! {
         result = client::run(&mut r, &mut w, writers) => {
@@ -51,8 +79,7 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        // This is needed to properly clean libevdev stuff up.
-        result = signal::ctrl_c() => {
+        result = shutdown_signal() => {
             if let Err(err) = result {
                 tracing::error!("Error setting up signal handler: {}", err);
                 return ExitCode::FAILURE;

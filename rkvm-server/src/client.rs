@@ -9,21 +9,20 @@ use std::time:: Instant;
 use tokio::task::JoinHandle;
 use tokio::io::{AsyncWriteExt, BufStream};
 use tokio::time;
-use tokio::net::TcpStream;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
-use tokio_rustls::server::TlsStream;
 use tracing::Instrument;
 
-use crate::server::Error;
+use crate::server::ClientError;
+use crate::stream::Stream;
 
 #[cfg(target_os = "linux")]
-use rkvm_input::linux::writer::WriterLinux;
+use rkvm_input::linux::writer::WriterUInput;
 #[cfg(target_os = "windows")]
 use rkvm_input::windows::writer_simple::WriterWindowsSimple;
 
 pub struct LocalClient {
     #[cfg(target_os = "linux")]
-    writer: WriterLinux,
+    writer: WriterUInput,
     #[cfg(target_os = "windows")]
     writer: WriterWindowsSimple,
     leds: LedState,
@@ -32,7 +31,7 @@ pub struct LocalClient {
 impl LocalClient {
     pub fn new() -> Self {
         #[cfg(target_os = "linux")]
-        let writer= WriterLinux::new();
+        let writer= WriterUInput::new();
         #[cfg(target_os = "windows")]
         let writer = WriterWindowsSimple::new();
         LocalClient { writer: writer, leds: rkvm_input::led_state() }
@@ -43,23 +42,25 @@ impl LocalClient {
         self.writer.set_registry(registry);
     }
     
-    pub async fn send(&mut self, update: Update) -> Result<(), Error> {
+    pub async fn send(&mut self, update: Update) -> Result<(), ClientError> {
         match update {
             Update::CreateDevice {
                 id,
                 ref name,
+                bus_type,
                 vendor,
                 product,
                 version,
                 ref rel,
                 ref abs,
                 ref keys,
+                ref properties,
                 delay,
                 period,
-            } => self.writer.create_device(id, name, vendor, product, version, rel.clone(), abs.clone(), keys.clone(), delay, period)
-                    .await.map_err(Error::Io),
-            Update::Event { id, event } => self.writer.event(id, event).await.map_err(Error::Io),
-            Update::DestroyDevice { id } => self.writer.destroy_device(id).await.map_err(Error::Io),
+            } => self.writer.create_device(id, name, bus_type, vendor, product, version, rel.clone(), abs.clone(), keys.clone(), properties.clone(), delay, period)
+                    .await.map_err(ClientError::Io),
+            Update::Event { id, event } => self.writer.event(id, event).await.map_err(ClientError::Io),
+            Update::DestroyDevice { id } => self.writer.destroy_device(id).await.map_err(ClientError::Io),
             _ => Ok(()),
         }
     }
@@ -68,11 +69,11 @@ impl LocalClient {
 pub struct RemoteClient {
     sender: Sender<Update>,
     leds: LedState,
-    task: JoinHandle<Result<(),Error>>,
+    task: JoinHandle<Result<(),ClientError>>,
 }
 
 impl RemoteClient {
-    pub fn new(idx: usize, addr: SocketAddr, stream: BufStream<TlsStream<TcpStream>>, leds: LedState, disconnected: Sender<(usize,SocketAddr)>) -> Self {
+    pub fn new(idx: usize, addr: SocketAddr, stream: BufStream<Stream>, leds: LedState, disconnected: Sender<(usize,SocketAddr)>) -> Self {
         let (sender, receiver) = channel(16);
         let task = tokio::spawn(async move {
             let r = RemoteClient::run(receiver, stream).await;
@@ -86,11 +87,11 @@ impl RemoteClient {
         RemoteClient { sender: sender, task: task, leds: leds }
     }
 
-    pub async fn send(&self, update: Update) -> Result<(),Error> {
-        self.sender.send(update).await.map_err(|_| Error::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client disconnected")))
+    pub async fn send(&self, update: Update) -> Result<(),ClientError> {
+        self.sender.send(update).await.map_err(|_| ClientError::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client disconnected")))
     }
 
-    async fn run(mut receiver: Receiver<Update>, mut stream: BufStream<TlsStream<TcpStream>>) -> Result<(), Error> {
+    async fn run(mut receiver: Receiver<Update>, mut stream: BufStream<Stream>) -> Result<(), ClientError> {
         let mut interval = time::interval(rkvm_net::PING_INTERVAL);
         loop {
             let update = tokio::select! {
@@ -119,13 +120,13 @@ impl RemoteClient {
             if matches!(update, Update::Ping) {
                 let response = time::timeout(rkvm_net::READ_TIMEOUT, Update::decode(&mut stream))
                     .await
-                    .map_err(|_| Error::Io(io::Error::new(io::ErrorKind::TimedOut,"Ping timeout")))?
-                    .map_err(Error::Io)?;
+                    .map_err(|_| ClientError::Io(io::Error::new(io::ErrorKind::TimedOut,"Ping timeout")))?
+                    .map_err(ClientError::Io)?;
                 
                 match response {
                     Update::Pong => {}
                     _ => {
-                        return Err(Error::Io(io::Error::new(
+                        return Err(ClientError::Io(io::Error::new(
                             io::ErrorKind::InvalidData,
                             "Unexpected update from client",
                         ))); 
@@ -169,21 +170,21 @@ impl Client {
         }
     }
 
-    pub async fn send(&mut self, update: Update) -> Result<(), Error> {
+    pub async fn send(&mut self, update: Update) -> Result<(), ClientError> {
         match self {
             Client::Local(local) => local.send(update).await,
             Client::Remote(remote) => remote.send(update).await,
-            Client::Reserved => Err(Error::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client disconnected"))),
-            Client::Connecting => Err(Error::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client connecting"))),
+            Client::Reserved => Err(ClientError::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client disconnected"))),
+            Client::Connecting => Err(ClientError::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client connecting"))),
         }
     }
 
-    pub fn leds(&self) -> Result<LedState,Error> {
+    pub fn leds(&self) -> Result<LedState,ClientError> {
         match self {
             Client::Local(local) => Ok(local.leds),
             Client::Remote(remote) => Ok(remote.leds),
-            Client::Reserved => Err(Error::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client disconnected"))),
-            Client::Connecting => Err(Error::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client connecting"))),
+            Client::Reserved => Err(ClientError::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client disconnected"))),
+            Client::Connecting => Err(ClientError::Io(io::Error::new(io::ErrorKind::BrokenPipe, "Client connecting"))),
         }
     }
 }

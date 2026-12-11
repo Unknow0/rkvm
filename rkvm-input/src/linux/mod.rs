@@ -1,6 +1,7 @@
 pub mod writer;
 pub mod monitor;
 pub mod registry;
+pub mod usb;
 
 mod convert;
 mod evdev;
@@ -9,9 +10,11 @@ mod uinput;
 mod interceptor;
 
 mod abs_convert;
+mod bus_convert;
 mod button_convert;
 mod keyboard_convert;
 mod key_convert;
+mod property_convert;
 mod rel_convert;
 mod sync_convert;
 

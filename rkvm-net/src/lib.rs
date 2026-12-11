@@ -3,18 +3,23 @@
 
 pub mod abs;
 pub mod auth;
+pub mod bus;
 pub mod event;
 pub mod key;
 pub mod message;
+pub mod property;
 pub mod rel;
 pub mod sync;
 pub mod version;
 
 use crate::abs::{AbsAxis, AbsInfo};
 use crate::auth::AuthResponse;
+use crate::bus::BusType;
 use crate::event::Event;
 use crate::key::Key;
+use crate::property::Property;
 use crate::rel::RelAxis;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
@@ -52,12 +57,14 @@ pub enum Update {
     CreateDevice {
         id: usize,
         name: CString,
+        bus_type: BusType,
         vendor: u16,
         product: u16,
         version: u16,
         rel: HashSet<RelAxis>,
         abs: HashMap<AbsAxis, AbsInfo>,
         keys: HashSet<Key>,
+        properties: HashSet<Property>,
         delay: Option<i32>,
         period: Option<i32>,
     },

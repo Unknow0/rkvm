@@ -89,6 +89,10 @@ async fn monitor(sender: mpsc::Sender<Result<Update, Error>>, device_allowlist: 
             let interceptor = match Interceptor::open(&path, &registry, &device_allowlist).await {
                 Ok(interceptor) => interceptor,
                 Err(OpenError::Io(err)) => return Err(err),
+                Err(OpenError::BusType(bus_type)) => {
+                    tracing::warn!("Ignored {:?} because of an unknown bus type {:#x}",path,bus_type);
+                    continue
+                },
                 Err(OpenError::NotAppliable) => continue,
                 Err(OpenError::NotMatchingAllowlist) => continue,
             };
@@ -98,24 +102,28 @@ async fn monitor(sender: mpsc::Sender<Result<Update, Error>>, device_allowlist: 
 
             // Extract device metadata
             let name = interceptor.name().to_owned();
+            let bus_type= interceptor.bus_type();
             let vendor = interceptor.vendor();
             let product = interceptor.product();
             let version = interceptor.version();
             let rel = interceptor.rel();
             let abs = interceptor.abs();
             let keys = interceptor.key();
+            let properties = interceptor.property();
             let repeat = interceptor.repeat();
 
             // Send CreateDevice update
             let create_update = Update::CreateDevice {
                 id,
                 name,
+                bus_type,
                 vendor,
                 product,
                 version,
                 rel,
                 abs,
                 keys,
+                properties,
                 delay: repeat.delay,
                 period: repeat.period,
             };

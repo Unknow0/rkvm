@@ -1,11 +1,15 @@
+
+use rkvm_net::{ClientStart, LedState, Update};
+use rkvm_net::auth::{AuthChallenge, AuthStatus};
 use rkvm_net::event::Event;
 use rkvm_net::key::{Key, KeyEvent};
-use rkvm_input::monitor::{Monitor, MonitorPlatform};
-use rkvm_input::device::DeviceSpec;
-use rkvm_net::auth::{AuthChallenge, AuthStatus};
 use rkvm_net::message::Message;
 use rkvm_net::version::Version;
-use rkvm_net::{ClientStart, LedState, Update};
+
+use rkvm_input::monitor::{Monitor, MonitorPlatform};
+use rkvm_input::device::DeviceSpec;
+
+use rand::rngs::SysError;
 use slab::Slab;
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -15,18 +19,27 @@ use tokio::io::{AsyncWriteExt, BufStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{sleep, Duration, Instant};
 use tokio::sync::mpsc::{channel, Sender};
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
+use tokio_rustls::TlsAcceptor;
 use tracing::Instrument;
 
 use crate::client::{Client, LocalClient, RemoteClient};
 use crate::config::ClientConfig;
 use crate::set::Set;
 use crate::state::{KeyAction, KeyPressed, KeyState};
+use crate::stream::Stream;
 
 const NEVER: Duration = Duration::from_secs(366 * 24* 3600);
 
 #[derive(Error, Debug)]
 pub enum Error {
+    #[error("Network error: {0}")]
+    Network(io::Error),
+    #[error("Input error: {0}")]
+    Input(io::Error),
+}
+
+#[derive(Error, Debug)]
+pub enum ClientError {
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("Incompatible client version (got {client}, expected {server})")]
@@ -34,20 +47,20 @@ pub enum Error {
     #[error("Invalid password")]
     Auth,
     #[error(transparent)]
-    Rand(#[from] rand::Error),
+    Rand(#[from] SysError),
 }
 
 pub async fn run(
     listen: SocketAddr,
-    acceptor: TlsAcceptor,
+    acceptor: Option<TlsAcceptor>,
     password: &str,
     switch_keys: Set<Key>,
     propagate_delay: Duration,
     server_goto_keys: Option<Set<Key>>,
     clients_config: Vec<ClientConfig>,
     device_allowlist: Vec<DeviceSpec>,
-) -> Result<(), Error> {
-    let listener = TcpListener::bind(&listen).await.map_err(Error::Io)?;
+) -> Result<!, Error> {
+    let listener = TcpListener::bind(&listen).await.map_err(Error::Network)?;
     tracing::info!("Listening on {}", listen);
 
     let mut monitor = Monitor::new(device_allowlist);
@@ -69,7 +82,7 @@ pub async fn run(
     local_client.set_registry(monitor.registry());
     let _ = clients.insert(Client::Local(local_client));
 
-    // Insert placeholder clients for static clients
+    // Insert placeholder for static clients
     for c in clients_config {
         let idx = clients.insert(Client::Reserved);
         static_client_indices.insert(c.addr, idx);
@@ -87,7 +100,7 @@ pub async fn run(
     loop {
         tokio::select! {
             result = listener.accept() => {
-                let (stream, addr) = result.map_err(Error::Io)?;
+                let (stream, addr) = result.map_err(Error::Network)?;
                 let acceptor = acceptor.clone();
                 let password = password.to_owned();
 
@@ -122,7 +135,7 @@ pub async fn run(
                 }.instrument(span));
             }
             result = monitor.read() => {
-                let update = result.map_err(Error::Io)?;
+                let update = result.map_err(Error::Input)?;
 
                 match update {
                     Update::CreateDevice { .. } => {
@@ -276,7 +289,7 @@ async fn switch_client(clients: &mut Slab<Client>, monitor: &mut Monitor, curren
     next
 }
 
-async fn init_client(idx: usize, addr: SocketAddr, stream: TcpStream, acceptor: TlsAcceptor, password: &str, mut init_updates: VecDeque<Update>, disconnect_tx: Sender<(usize,SocketAddr)>) -> Result<RemoteClient,Error> {
+async fn init_client(idx: usize, addr: SocketAddr, stream: TcpStream, acceptor: Option<TlsAcceptor>, password: &str, mut init_updates: VecDeque<Update>, disconnect_tx: Sender<(usize,SocketAddr)>) -> Result<RemoteClient,ClientError> {
     let (mut stream,leds) = init_connection(stream, acceptor, password).await?;
     loop {
         let update = match init_updates.pop_front() {
@@ -297,10 +310,12 @@ async fn init_client(idx: usize, addr: SocketAddr, stream: TcpStream, acceptor: 
     Ok(RemoteClient::new(idx, addr, stream, leds, disconnect_tx))
 }
 
-async fn init_connection(stream: TcpStream, acceptor: TlsAcceptor, password: &str) -> Result<(BufStream<TlsStream<TcpStream>>,LedState), Error> {
-    let stream = rkvm_net::timeout(rkvm_net::TLS_TIMEOUT, acceptor.accept(stream)).await?;
+async fn init_connection(stream: TcpStream, acceptor: Option<TlsAcceptor>, password: &str) -> Result<(BufStream<Stream>,LedState), ClientError> {
+    let stream = match acceptor {
+        Some(acceptor) => Stream::Tls(rkvm_net::timeout(rkvm_net::TLS_TIMEOUT, acceptor.accept(stream)).await?),
+        None => Stream::Tcp(stream)
+    };
     tracing::info!("TLS connected");
-
     let mut stream = BufStream::with_capacity(1024, 1024, stream);
 
     rkvm_net::timeout(rkvm_net::WRITE_TIMEOUT, async {
@@ -313,7 +328,7 @@ async fn init_connection(stream: TcpStream, acceptor: TlsAcceptor, password: &st
 
     let version = rkvm_net::timeout(rkvm_net::READ_TIMEOUT, Version::decode(&mut stream)).await?;
     if version != Version::CURRENT {
-        return Err(Error::Version {
+        return Err(ClientError::Version {
             server: Version::CURRENT,
             client: version,
         });
@@ -343,8 +358,8 @@ async fn init_connection(stream: TcpStream, acceptor: TlsAcceptor, password: &st
     .await?;
 
     if status == AuthStatus::Failed {
-        return Err(Error::Auth);
+        return Err(ClientError::Auth);
     }
-    tracing::info!("Authenticated successfully");
+    tracing::info!("Authenticated successfully"); 
     Ok((stream, client_start.leds))
 }

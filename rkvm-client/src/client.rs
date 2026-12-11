@@ -4,17 +4,13 @@ use rkvm_net::version::Version;
 use rkvm_net::Update;
 
 use async_trait::async_trait;
-use std::fs::{rename, OpenOptions};
-use std::io::{self, stdout, BufWriter};
-use std::path::Path;
+use std::io;
 use std::time::Instant;
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::time;
 use tokio_rustls::rustls;
-use tracing_subscriber::{fmt, Registry,EnvFilter};
-use tracing_subscriber::fmt::time::LocalTime;
-use tracing_subscriber::prelude::*;
+
 
 #[derive(Error, Debug)]
 pub enum Error {
@@ -22,6 +18,8 @@ pub enum Error {
     Network(io::Error),
     #[error("Io error: {0}")]
     Io(#[from] io::Error),
+    #[error(transparent)]
+    RustlsPem(#[from] rustls::pki_types::pem::Error),
     #[error(transparent)]
     Rustls(#[from] rustls::Error),
     #[error("Toml error: {0}")]
@@ -38,35 +36,6 @@ pub enum Error {
     #[allow(dead_code)]
     #[error("Invalid password")]
     Auth,
-}
-
-pub fn init_tracing<P: AsRef<Path>>(log_level: &String, log_file: &Option<P>) {
-    let filter = EnvFilter::new(log_level);
-    if let Some(path) = log_file {
-        let path = path.as_ref();
-        // rotate log
-        for i in (1..10).rev() {
-            let old = format!("{}.{}", path.display(), i);
-            let old = Path::new(&old);
-            if old.exists() {
-                let new = format!("{}.{}", path.display(), i + 1);
-                let _ = rename(&old, &new);
-            }
-        }
-
-        if path.exists() {
-            let new = format!("{}.1", path.display());
-            let _ = rename(path, &new);
-        }
-        let file = OpenOptions::new().create(true).append(true).open(path).unwrap();
-        let fmt_layer = fmt::layer().with_ansi(false).with_timer(LocalTime::rfc_3339()).with_writer(move || BufWriter::new(file.try_clone().unwrap()));
-        let registry = Registry::default().with(filter).with(fmt_layer);
-        tracing::subscriber::set_global_default(registry).unwrap();
-    } else {
-        let fmt_layer = fmt::layer().with_writer(stdout).without_time();
-        let registry = Registry::default().with(filter).with(fmt_layer);
-        tracing::subscriber::set_global_default(registry).unwrap();
-    }
 }
 
 pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Result<(), Error> 
@@ -90,8 +59,8 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
         start = Instant::now();
 
         match update {
-            Update::CreateDevice { id,name,vendor,product,version,rel,abs,keys,delay,period,} => {
-                handler.create_device(id, &name, vendor, product, version, rel, abs, keys, delay, period).await?;
+            Update::CreateDevice { id,name, bus_type,vendor,product,version,rel,abs,keys,properties,delay,period,} => {
+                handler.create_device(id, &name, bus_type, vendor, product, version, rel, abs, keys, properties, delay, period).await?;
                 tracing::info!(id = %id, name = ?name, vendor = %vendor, product = %product, version = %version, "Created new device");
             }
             Update::DestroyDevice { id } => {
@@ -105,7 +74,7 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
             Update::Ping => {
                 writer.send(Update::Pong).await?;
                 let duration = start.elapsed();
-                tracing::debug!(duration = ?duration, "Sent pong");
+                tracing::debug!(?duration, "Sent pong");
             }
             Update::Pong => {}
         }
