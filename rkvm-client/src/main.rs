@@ -39,7 +39,7 @@ async fn shutdown_signal() -> Result<(), Error> {
 
 #[cfg(target_os="windows")]
 async fn shutdown_signal() -> Result<(), Error> {
-    signal::ctrl_c()
+    signal::ctrl_c().await
 }
 
 #[tokio::main]
@@ -54,23 +54,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-/*
-    // Set up before connecting, so that misconfiguration is reported right away.
-    match &config.output {
-        config::Output::Uinput => run(&config, connector, Uinput::new()).await,
-        config::Output::Usb(usb) => {
-            let usb = match Usb::new(usb).await {
-                Ok(usb) => usb,
-                Err(err) => {
-                    tracing::error!("Error setting up USB gadget: {}", err);
-                    return ExitCode::FAILURE;
-                }
-            };
 
-            run(&config, connector, usb).await
-        }
-    }
- */
     let (mut r, mut w) = split(stream);
     tokio::select! {
         result = client::run(&mut r, &mut w, writers) => {

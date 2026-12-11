@@ -10,9 +10,11 @@ mod stream;
 use clap::Parser;
 use config::Config;
 use std::future;
+use std::io::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
+#[cfg(target_os="linux")]
 use tokio::signal::unix::{self, SignalKind};
 use tokio::{fs, signal, time};
 use tracing::subscriber;
@@ -27,6 +29,20 @@ struct Args {
     config_path: PathBuf,
     #[structopt(help = "Shutdown after N seconds", long, short)]
     shutdown_after: Option<u64>,
+}
+
+#[cfg(target_os="linux")]
+async fn shutdown_signal() -> Result<(), Error> {
+    let mut terminate = unix::signal(SignalKind::terminate())?;
+    tokio::select! {
+        result = signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(target_os="windows")]
+async fn shutdown_signal() -> Result<(), Error> {
+    signal::ctrl_c().await
 }
 
 #[tokio::main]
@@ -76,14 +92,6 @@ async fn main() -> ExitCode {
         }
     };
 
-    let mut terminate = match unix::signal(SignalKind::terminate()) {
-        Ok(terminate) => terminate,
-        Err(err) => {
-            tracing::error!("Error setting up signal handler: {}", err);
-            return ExitCode::FAILURE;
-        }
-    };
-
     let shutdown = async {
         match args.shutdown_after {
             Some(shutdown_after) => time::sleep(Duration::from_secs(shutdown_after)).await,
@@ -101,10 +109,7 @@ async fn main() -> ExitCode {
 
             return ExitCode::FAILURE;
         }
-        _ = terminate.recv() => {
-            tracing::info!("Exiting on signal");
-        }
-        result = signal::ctrl_c() => {
+        result = shutdown_signal() => {
             if let Err(err) = result {
                 tracing::error!("Error setting up signal handler: {}", err);
                 return ExitCode::FAILURE;

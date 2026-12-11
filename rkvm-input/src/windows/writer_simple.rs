@@ -1,7 +1,9 @@
 use crate::writer::{DeviceWriter, EventWriter};
 use rkvm_net::abs::{AbsAxis, AbsInfo, AbsEvent};
+use rkvm_net::bus::BusType;
 use rkvm_net::event::Event;
 use rkvm_net::key::{Key, KeyEvent,Keyboard, Button};
+use rkvm_net::property::Property;
 use rkvm_net::rel::{RelAxis, RelEvent};
 
 use crate::windows::injector::send_input;
@@ -24,7 +26,7 @@ impl WriterWindowsSimple {
 
 #[async_trait]
 impl DeviceWriter for WriterWindowsSimple {
-    async fn create_device(&mut self, _id: usize, _name: &CString, _vendor: u16, _product: u16, _version: u16, _rel: HashSet<RelAxis>, _abs: HashMap<AbsAxis, AbsInfo>, _keys: HashSet<Key>, _delay: Option<i32>, _period: Option<i32>) -> Result<(), Error> {
+    async fn create_device(&mut self, _id: usize, _name: &CString, _bus_type: BusType, _vendor: u16, _product: u16, _version: u16, _rel: HashSet<RelAxis>, _abs: HashMap<AbsAxis, AbsInfo>, _keys: HashSet<Key>, _property: HashSet<Property>, _delay: Option<i32>, _period: Option<i32>) -> Result<(), Error> {
         Ok(())
     }
     async fn destroy_device(&mut self, _id: usize) -> Result<(), Error> {

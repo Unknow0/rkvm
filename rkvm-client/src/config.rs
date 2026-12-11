@@ -14,11 +14,13 @@ pub struct Config {
     pub certificate: Option<PathBuf>,
     pub password: String,
     #[serde(default)]
+    #[cfg(target_os="linux")]
     pub output: Output,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(tag = "mode", rename_all = "kebab-case")]
+#[cfg(target_os="linux")]
 pub enum Output {
     #[default]
     Uinput,
@@ -27,6 +29,7 @@ pub enum Output {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg(target_os="linux")]
 pub struct Usb {
     pub udc: Option<String>,
     #[serde(default = "default_vendor_id")]
@@ -41,19 +44,23 @@ pub struct Usb {
 }
 
 // Linux Foundation.
+#[cfg(target_os="linux")]
 fn default_vendor_id() -> u16 {
     0x1d6b
 }
 
 // Multifunction Composite Gadget.
+#[cfg(target_os="linux")]
 fn default_product_id() -> u16 {
     0x0104
 }
 
+#[cfg(target_os="linux")]
 fn default_manufacturer() -> String {
     "rkvm".to_owned()
 }
 
+#[cfg(target_os="linux")]
 fn default_product() -> String {
     "rkvm virtual input".to_owned()
 }
