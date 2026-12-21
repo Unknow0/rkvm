@@ -3,6 +3,7 @@ use rkvm_net::message::Message;
 use rkvm_net::version::Version;
 use rkvm_net::{ClientMessage, ServerMessage};
 
+use async_trait::async_trait;
 use std::io::{self, stdout, BufWriter};
 use std::fs::{rename, OpenOptions};
 use std::time::Instant;
@@ -74,7 +75,7 @@ pub fn init_tracing<P: AsRef<Path>>(log_level: &String, log_file: &Option<P>) {
 pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Result<(), Error> 
     where
         R: AsyncRead + Send + Unpin,
-        W: AsyncWrite + Unpin + Send,
+        W: ClientMesssageWrite,
         H: DeviceWriter {
 
     let mut start = Instant::now();
@@ -105,11 +106,28 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
                 tracing::trace!(id = %id, "Wrote an event to device");
             }
             ServerMessage::Ping => {
-                ClientMessage::Pong.encode(writer).await?;
-                writer.flush().await?;
+                writer.write(ClientMessage::Pong).await?;
                 let duration = start.elapsed();
                 tracing::debug!(?duration, "Sent pong");
             }
         }
     }
 }
+
+#[async_trait]
+pub trait ClientMesssageWrite {
+    async fn write(&mut self, m: ClientMessage) -> Result<(),Error>;
+}
+
+#[async_trait]
+impl<W> ClientMesssageWrite for W
+where
+    W: AsyncWrite + Unpin + Send,
+{
+    async fn write(&mut self, m: ClientMessage) -> Result<(), Error> {
+        m.encode(self).await?;
+        self.flush().await?;
+        Ok(())
+    }
+}
+

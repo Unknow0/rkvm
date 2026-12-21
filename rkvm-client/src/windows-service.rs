@@ -10,12 +10,13 @@ use crate::windows_daemon::{writer::ClientWriter, client_process::ClientProcess,
 
 use rkvm_input::windows::writer::WriterWindows;
 use rkvm_net::ServerMessage;
+use tokio::net::unix::pipe::Receiver;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use std::thread::sleep;
-use tokio::io::{WriteHalf, split};
+use tokio::io::{AsyncWrite, WriteHalf, split};
 use tokio::net::windows::named_pipe::NamedPipeServer;
 use tokio::sync::mpsc::{channel, Receiver};
 use tokio::time::interval;
@@ -126,6 +127,8 @@ async fn process(handle: &ServiceStatusHandle, rx: &mut Receiver<ServiceEvent>) 
     let stream = connection::init_stream(&config).await?;
     let (mut stream_r, mut stream_w) = split(stream);
 
+    let (ts, rs) = channel(16);
+
     let srv_update = WriterWindows::new(ClientWriter::new(cl.writer()));
 
     let ping_w = cl.writer();
@@ -133,9 +136,10 @@ async fn process(handle: &ServiceStatusHandle, rx: &mut Receiver<ServiceEvent>) 
     let span_client = tracing::info_span!("run", stream="client");
     set_service_state(&handle, ServiceState::Running, 0)?;
     tokio::select! {
-        res = client::run(&mut stream_r, &mut stream_w, srv_update).instrument(span_server) => res,
-        res = cl.run().instrument(span_client) => res,
+        res = client::run(&mut stream_r, ts.clone(), srv_update).instrument(span_server) => res,
+        res = cl.run(ts).instrument(span_client) => res,
         res = ping_sender(ping_w) => res,
+        res = stream_writer(rs, stream_w) => res,
         _ = async {
             loop {
                 match rx.recv().await {
@@ -154,11 +158,17 @@ async fn process(handle: &ServiceStatusHandle, rx: &mut Receiver<ServiceEvent>) 
     Ok(())
 }
 
-async fn ping_sender(mut w: LockWriter<WriteHalf<NamedPipeServer>>) -> Result<(),Error> {
+async fn ping_sender(mut w: Sender<ServerMessage>) -> Result<(),Error> {
     let mut interval = interval(rkvm_net::PING_INTERVAL);
     interval.tick().await;
     loop {
         interval.tick().await;
         w.send(ServerMessage::Ping).await?
+    }
+}
+
+async fn stream_writer<W:AsyncWrite>(rx: Receiver<ClientMessage>, stream: W) {
+    loop {
+
     }
 }

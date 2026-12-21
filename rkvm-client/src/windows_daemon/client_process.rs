@@ -6,6 +6,8 @@ use std::io::ErrorKind;
 use std::ptr::{addr_of_mut, null_mut};
 use tokio::io::{ReadHalf, WriteHalf, split};
 use tokio::net::windows::named_pipe::{ServerOptions, NamedPipeServer};
+use tokio::sync::mpsc::{channel, Receiver, Sender};
+use tokio::task::JoinHandle;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
 use windows::Win32::Security::{DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TokenLinkedToken, TokenPrimary, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY, TOKEN_LINKED_TOKEN};
@@ -142,10 +144,19 @@ fn new_pipe(first: bool) -> Result<NamedPipeServer, Error> {
     }
 }
 
+async fn pipe_writer(rx: Receiver<ServerMessage>, pipe: WriteHalf<NamedPipeServer>) -> Result<(),Error> {
+    loop {
+        let m = rx.recv().await?;
+        m.encode(pipe).await?;
+        pipe.flush().await?
+    }
+}
+
 pub struct ClientProcess {
     handle: HANDLE,
     reader: ReadHalf<NamedPipeServer>,
-    writer: LockWriter<WriteHalf<NamedPipeServer>>,
+    writer: Sender<ServerMessage>,
+    task: JoinHandle<Result<(),Error>>,
 }
 
 impl Drop for ClientProcess {
@@ -161,35 +172,46 @@ impl ClientProcess {
         let connect = pipe.connect();
         let handle = launch_client()?;
         connect.await?;
-
+        let (tx, rx) = channel(16);
         let (pipe_r, pipe_w) = split(pipe);
-        Ok(ClientProcess{ handle: handle, reader: pipe_r, writer: LockWriter::new(pipe_w) })
+        Ok(ClientProcess{ handle: handle, reader: pipe_r, writer: tx, task: tokio::spawn(pipe_writer(rx, pipe_w)) })
     }
 
-    pub fn writer(self: &Self) -> LockWriter<WriteHalf<NamedPipeServer>> {
+    pub async fn writer(self: &Self) -> Sender<ServerMessage> {
         self.writer.clone()
     }
 
-    pub async fn run(self: &mut Self) -> Result<(), Error> {
+    pub async fn run(self: &mut Self, tx: Sender<ClientMessage>) -> Result<(), Error> {
         loop {
-            let res = client::run(&mut self.reader, &mut self.writer, WriterWindowsSimple::new()).await;
-            if let Err(ref e) = res {
-                tracing::info!("Client error: {:?}", e);
-                match e {
-                    Error::Network(ref io) => {
-                        if io.kind() == ErrorKind::UnexpectedEof {
-                            self.restart().await?;
-                            continue;
+            // we should at least receive a pong every PING_INTERVAL else we assume the client left
+            let response = time::timeout(rkvm_net::PING_INTERVAL + rkvm_net::READ_TIMEOUT, ClientMessage::decode(&mut self.pipe_r))
+                .await;
+            match response {
+                Err(e) => {
+                    tracing::info!("Client error: {:?}", e);
+                    match e {
+                        Error::Network(ref io) => {
+                            if io.kind() == ErrorKind::UnexpectedEof {
+                                self.restart().await?;
+                                continue;
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
+                    return Err(e);
+                }
+                Ok(response) => {
+                    match response {
+                        ClientMessage::Pong => {},
+                        ClientMessage::State {  } => tx.send(response).await?,
+                    }
                 }
             }
-            return res;
         }
     }
 
     pub fn stop(self: &Self) {
+        task.abort();
         unsafe {
             let _ = TerminateProcess(self.handle, 0);
             let _ = CloseHandle(self.handle);
@@ -197,7 +219,6 @@ impl ClientProcess {
     }
 
     pub async fn restart(self: &mut Self) -> Result<(),Error> {
-        let mut w = self.writer.lock().await;
         self.stop();
         let pipe = new_pipe(false)?;
         let connect = pipe.connect();
@@ -207,7 +228,7 @@ impl ClientProcess {
         let (pipe_r, pipe_w) = split(pipe);
         self.handle = handle;
         self.reader = pipe_r;
-        *w = pipe_w;
+        self.task = tokio::spawn(pipe_writer(pipe_w));
         Ok(())
     }
 }
