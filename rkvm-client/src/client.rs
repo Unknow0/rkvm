@@ -1,9 +1,8 @@
 use rkvm_input::writer::{DeviceWriter};
 use rkvm_net::message::Message;
 use rkvm_net::version::Version;
-use rkvm_net::Update;
+use rkvm_net::{ClientMessage, ServerMessage};
 
-use async_trait::async_trait;
 use std::io::{self, stdout, BufWriter};
 use std::fs::{rename, OpenOptions};
 use std::time::Instant;
@@ -75,7 +74,7 @@ pub fn init_tracing<P: AsRef<Path>>(log_level: &String, log_file: &Option<P>) {
 pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Result<(), Error> 
     where
         R: AsyncRead + Send + Unpin,
-        W: RkvmWriter + Send,
+        W: AsyncWrite + Unpin + Send,
         H: DeviceWriter {
 
     let mut start = Instant::now();
@@ -83,7 +82,7 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
     let timeout_duration = rkvm_net::PING_INTERVAL + rkvm_net::READ_TIMEOUT;
 
     loop {
-        let update = match time::timeout(timeout_duration, Update::decode(reader)).await {
+        let update = match time::timeout(timeout_duration, ServerMessage::decode(reader)).await {
             Err(_) => Err(Error::Network(io::Error::new(io::ErrorKind::TimedOut, "Ping timeout"))),
             Ok(res) => res.map_err(Error::Network)
         }?;
@@ -93,42 +92,24 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
         start = Instant::now();
 
         match update {
-            Update::CreateDevice { id,name, bus_type,vendor,product,version,rel,abs,keys,properties,delay,period,} => {
+            ServerMessage::CreateDevice { id,name, bus_type,vendor,product,version,rel,abs,keys,properties,delay,period,} => {
                 handler.create_device(id, &name, bus_type, vendor, product, version, rel, abs, keys, properties, delay, period).await?;
                 tracing::info!(id = %id, name = ?name, vendor = %vendor, product = %product, version = %version, "Created new device");
             }
-            Update::DestroyDevice { id } => {
+            ServerMessage::DestroyDevice { id } => {
                 handler.destroy_device(id).await?;
                 tracing::info!(id = %id, "Destroyed device");
             }
-            Update::Event { id, event } => {
+            ServerMessage::Event { id, event } => {
                 handler.event(id, event).await?;
                 tracing::trace!(id = %id, "Wrote an event to device");
             }
-            Update::Ping => {
-                writer.send(Update::Pong).await?;
+            ServerMessage::Ping => {
+                ClientMessage::Pong.encode(writer).await?;
+                writer.flush().await?;
                 let duration = start.elapsed();
                 tracing::debug!(?duration, "Sent pong");
             }
-            Update::State { leds: _ } => {},
-            Update::Pong => {},
         }
-    }
-}
-
-#[async_trait]
-pub trait RkvmWriter {
-    async fn send(&mut self, update: Update) -> Result<(), Error>;
-}
-
-#[async_trait]
-impl<W> RkvmWriter for W
-where
-    W: AsyncWrite + Unpin + Send,
-{
-    async fn send(&mut self, update: Update) -> Result<(), Error> {
-        update.encode(self).await?;
-        self.flush().await?;
-        Ok(())
     }
 }

@@ -1,4 +1,4 @@
-use rkvm_net::{LedState, Update};
+use rkvm_net::{LedState, ServerMessage};
 use rkvm_input::writer::{DeviceWriter, EventWriter};
 
 use crate::server::ClientError;
@@ -30,9 +30,9 @@ impl LocalClient {
         LocalClient { writer: writer, leds: rkvm_input::led_state() }
     }
     
-    pub async fn send(&mut self, update: Update) -> Result<(), ClientError> {
+    pub async fn send(&mut self, update: ServerMessage) -> Result<(), ClientError> {
         match update {
-            Update::CreateDevice {
+            ServerMessage::CreateDevice {
                 id,
                 ref name,
                 bus_type,
@@ -47,8 +47,8 @@ impl LocalClient {
                 period,
             } => self.writer.create_device(id, name, bus_type, vendor, product, version, rel.clone(), abs.clone(), keys.clone(), properties.clone(), delay, period)
                     .await.map_err(ClientError::Io),
-            Update::Event { id, event } => self.writer.event(id, event).await.map_err(ClientError::Io),
-            Update::DestroyDevice { id } => self.writer.destroy_device(id).await.map_err(ClientError::Io),
+            ServerMessage::Event { id, event } => self.writer.event(id, event).await.map_err(ClientError::Io),
+            ServerMessage::DestroyDevice { id } => self.writer.destroy_device(id).await.map_err(ClientError::Io),
             _ => Ok(()),
         }
     }

@@ -1,5 +1,5 @@
 
-use rkvm_net::{ClientStart, LedState, Update};
+use rkvm_net::{ClientStart, LedState, ServerMessage};
 use rkvm_net::auth::{AuthChallenge, AuthStatus};
 use rkvm_net::event::Event;
 use rkvm_net::key::{Key, KeyEvent};
@@ -66,7 +66,7 @@ pub async fn run(
     tracing::info!("Listening on {}", listen);
 
     let mut monitor = Monitor::new(device_allowlist);
-    let mut init_updates = Slab::<Update>::new();
+    let mut init_updates = Slab::<ServerMessage>::new();
     let mut clients: Slab<Client> = Slab::new();
     
     let mut current = 0;
@@ -141,16 +141,16 @@ pub async fn run(
                 let update = result.map_err(Error::Input)?;
 
                 match update {
-                    Update::CreateDevice { .. } => {
+                    ServerMessage::CreateDevice { .. } => {
                         broadcast(&mut clients, update.clone()).await;
                         init_updates.insert(update);
                     }
-                     Update::DestroyDevice { id, .. } => {
+                     ServerMessage::DestroyDevice { id, .. } => {
                         remove_device(id, &mut pending_keys, &mut state);
                         remove_device(id, &mut pressed_keys, &mut state);
                         broadcast(&mut clients, update).await;
                     }
-                    Update::Event { id, ref event, .. } => {
+                    ServerMessage::Event { id, ref event, .. } => {
                         match event {
                             Event::Key(KeyEvent { key, down }) => {
                                 if let Some(client) = clients.get_mut(current) {
@@ -237,14 +237,14 @@ pub async fn run(
     }
 }
 
-async fn broadcast(clients: &mut Slab<Client>, update: Update) {
+async fn broadcast(clients: &mut Slab<Client>, update: ServerMessage) {
     tracing::trace!("Broadcasting update: {:?}", update);
     for (_, client) in clients.iter_mut() {
         let _ = client.send(update.clone()).await;
     }
 }
 
-async fn send(clients: &mut Slab<Client>, idx: usize, update: Update) {
+async fn send(clients: &mut Slab<Client>, idx: usize, update: ServerMessage) {
     tracing::trace!(%idx, "Sending update: {:?}", update);
     if let Some(client) = clients.get_mut(idx) {
         let _ = client.send(update).await;
@@ -254,7 +254,7 @@ async fn send(clients: &mut Slab<Client>, idx: usize, update: Update) {
 async fn send_keys(clients: &mut Slab<Client>, idx: usize, keys: &Vec<KeyPressed>, down: bool) {
     if let Some(client) = clients.get_mut(idx) {
         for k in keys {
-            let update = Update::Event{ id: k.id, event: Event::Key(KeyEvent{key: k.key, down: down})};
+            let update = ServerMessage::Event{ id: k.id, event: Event::Key(KeyEvent{key: k.key, down: down})};
             tracing::trace!(%idx, "Sending update: {:?}", update);
             let _ = client.send(update).await;
         }
@@ -301,7 +301,7 @@ async fn switch_client(clients: &mut Slab<Client>, monitor: &mut Monitor, curren
     next
 }
 
-async fn init_client(idx: usize, addr: SocketAddr, stream: TcpStream, acceptor: Option<TlsAcceptor>, password: &str, mut init_updates: VecDeque<Update>, client_tx: Sender<ClientEvent>) -> Result<RemoteClient,ClientError> {
+async fn init_client(idx: usize, addr: SocketAddr, stream: TcpStream, acceptor: Option<TlsAcceptor>, password: &str, mut init_updates: VecDeque<ServerMessage>, client_tx: Sender<ClientEvent>) -> Result<RemoteClient,ClientError> {
     let (mut stream,leds) = init_connection(stream, acceptor, password).await?;
     loop {
         let update = match init_updates.pop_front() {

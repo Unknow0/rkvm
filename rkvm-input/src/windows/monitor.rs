@@ -1,12 +1,12 @@
 use crate::device::DeviceSpec;
 use crate::monitor::MonitorPlatform;
-use rkvm_net::{LedState,Update};
+use rkvm_net::{LedState,ServerMessage};
 
 use std::io::{Error, ErrorKind};
 use tokio::sync::mpsc::{self, Receiver};
 
 pub struct MonitorWindows {
-    receiver: Receiver<Result<Update, Error>>,
+    receiver: Receiver<Result<ServerMessage, Error>>,
 }
 
 impl MonitorPlatform for MonitorWindows {
@@ -18,7 +18,7 @@ impl MonitorPlatform for MonitorWindows {
         Self { receiver }
     }
 
-    async fn read(&mut self) -> Result<Update, Error> {
+    async fn read(&mut self) -> Result<ServerMessage, Error> {
         self.receiver
             .recv()
             .await

@@ -1,5 +1,5 @@
 use crate::client::{Error, RkvmWriter};
-use rkvm_net::Update;
+use rkvm_net::ServerMessage;
 
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -23,7 +23,7 @@ impl<W> LockWriter<W>  {
 impl<W> RkvmWriter for LockWriter<W>
 where
     W: RkvmWriter + Send {
-    async fn send(self: &mut Self, update: Update) -> Result<(), Error> {
+    async fn send(self: &mut Self, update: ServerMessage) -> Result<(), Error> {
         self.w.lock().await.send(update).await
     }
 }

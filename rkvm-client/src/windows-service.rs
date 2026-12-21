@@ -9,7 +9,7 @@ use crate::client::{init_tracing, Error, RkvmWriter};
 use crate::windows_daemon::{writer::ClientWriter, client_process::ClientProcess, stream::LockWriter};
 
 use rkvm_input::windows::writer::WriterWindows;
-use rkvm_net::Update;
+use rkvm_net::ServerMessage;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -159,6 +159,6 @@ async fn ping_sender(mut w: LockWriter<WriteHalf<NamedPipeServer>>) -> Result<()
     interval.tick().await;
     loop {
         interval.tick().await;
-        w.send(Update::Ping).await?
+        w.send(ServerMessage::Ping).await?
     }
 }

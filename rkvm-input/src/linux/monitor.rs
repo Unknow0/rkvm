@@ -2,7 +2,7 @@ use crate::device::DeviceSpec;
 use crate::monitor::MonitorPlatform;
 use crate::linux::interceptor::{Interceptor, OpenError};
 use crate::linux::registry::Registry;
-use rkvm_net::{LedState, Update};
+use rkvm_net::{LedState, ServerMessage};
 
 use futures::StreamExt;
 use inotify::{Inotify, WatchMask};
@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 const EVENT_PATH: &str = "/dev/input";
 
 pub struct MonitorLinux {
-    receiver: mpsc::Receiver<Result<Update, Error>>,
+    receiver: mpsc::Receiver<Result<ServerMessage, Error>>,
     registry: Registry,
     leds: broadcast::Sender<LedState>,
 }
@@ -37,7 +37,7 @@ impl MonitorPlatform for MonitorLinux {
         Self { receiver, registry, leds }
     }
 
-    async fn read(&mut self) -> Result<Update, Error> {
+    async fn read(&mut self) -> Result<ServerMessage, Error> {
         self.receiver
             .recv()
             .await
@@ -50,7 +50,7 @@ impl MonitorPlatform for MonitorLinux {
     }
 }
 
-async fn monitor(sender: mpsc::Sender<Result<Update, Error>>, device_allowlist: Vec<DeviceSpec>, registry: Registry, leds: broadcast::Sender<LedState>) {
+async fn monitor(sender: mpsc::Sender<Result<ServerMessage, Error>>, device_allowlist: Vec<DeviceSpec>, registry: Registry, leds: broadcast::Sender<LedState>) {
     let run = async {
         let mut next_id = 0usize;
 
@@ -113,7 +113,7 @@ async fn monitor(sender: mpsc::Sender<Result<Update, Error>>, device_allowlist: 
             let repeat = interceptor.repeat();
 
             // Send CreateDevice update
-            let create_update = Update::CreateDevice {
+            let create_update = ServerMessage::CreateDevice {
                 id,
                 name,
                 bus_type,
@@ -150,13 +150,13 @@ async fn monitor(sender: mpsc::Sender<Result<Update, Error>>, device_allowlist: 
     }
 }
 
-async fn handle_events(id: usize, mut interceptor: Interceptor, sender: mpsc::Sender<Result<Update, Error>>, mut leds: broadcast::Receiver<LedState>) {
+async fn handle_events(id: usize, mut interceptor: Interceptor, sender: mpsc::Sender<Result<ServerMessage, Error>>, mut leds: broadcast::Receiver<LedState>) {
     loop {
         tokio::select! {
             result = interceptor.read() => {
                 match result {
                     Ok(event) => {
-                        let update = Update::Event { id, event };
+                        let update = ServerMessage::Event { id, event };
                         if sender.send(Ok(update)).await.is_err() {
                             break;
                         }
@@ -186,5 +186,5 @@ async fn handle_events(id: usize, mut interceptor: Interceptor, sender: mpsc::Se
     }
 
     // Send DestroyDevice when disconnected
-    let _ = sender.send(Ok(Update::DestroyDevice { id })).await;
+    let _ = sender.send(Ok(ServerMessage::DestroyDevice { id })).await;
 }

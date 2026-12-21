@@ -1,4 +1,4 @@
-use rkvm_net::{LedState, Update};
+use rkvm_net::{LedState, ServerMessage};
 use rkvm_net::key::{Key, Keyboard};
 
 use std::io;
@@ -45,7 +45,7 @@ impl Client {
         }
     }
 
-    pub async fn send(&mut self, update: Update) -> Result<(), ClientError> {
+    pub async fn send(&mut self, update: ServerMessage) -> Result<(), ClientError> {
         match self {
             Client::Local(local) => local.send(update).await,
             Client::Remote(remote) => remote.send(update).await,

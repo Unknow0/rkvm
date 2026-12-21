@@ -61,7 +61,7 @@ impl LedState {
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
-pub enum Update {
+pub enum ServerMessage {
     CreateDevice {
         id: usize,
         name: CString,
@@ -83,8 +83,12 @@ pub enum Update {
         id: usize,
         event: Event,
     },
-    State{leds: LedState},
     Ping,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone)]
+pub enum ClientMessage {
+    State{leds: LedState},
     Pong,
 }
 
@@ -106,7 +110,7 @@ mod test {
     #[tokio::test]
     async fn pong_is_not_empty() {
         let mut data = Vec::new();
-        Update::Pong.encode(&mut data).await.unwrap();
+        ClientMessage::Pong.encode(&mut data).await.unwrap();
 
         assert!(!data.is_empty());
     }

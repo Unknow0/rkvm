@@ -2,7 +2,7 @@ use crate::client::RkvmWriter;
 
 use rkvm_input::writer::EventWriter;
 use rkvm_net::event::Event;
-use rkvm_net::Update;
+use rkvm_net::ServerMessage;
 
 use async_trait::async_trait;
 use std::io::Error;
@@ -23,7 +23,7 @@ impl<W> EventWriter for ClientWriter<W>
 where W: RkvmWriter + Send {
     async fn event(&mut self, id: usize, event: Event) -> Result<(), Error> {
             tracing::debug!("Forward {:?}", event);
-            if let Err(e) = self.writer.send(Update::Event {id, event}).await {
+            if let Err(e) = self.writer.send(ServerMessage::Event {id, event}).await {
                 tracing::warn!("Failed to send update to client {:?}", e);
             }
             Ok(())
