@@ -2,23 +2,22 @@
 mod client;
 mod config;
 mod connection;
-mod windows_daemon;
 mod stream;
+mod windows_daemon;
 
-use crate::client::{init_tracing, Error, RkvmWriter};
-use crate::windows_daemon::{writer::ClientWriter, client_process::ClientProcess, stream::LockWriter};
+use crate::client::{init_tracing, ClientMesssageWrite, Error};
+use crate::windows_daemon::{writer::ClientWriter, client_process::ClientProcess};
 
 use rkvm_input::windows::writer::WriterWindows;
-use rkvm_net::ServerMessage;
-use tokio::net::unix::pipe::Receiver;
+use rkvm_net::{ClientMessage, ServerMessage, message::Message};
+use async_trait::async_trait;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use std::thread::sleep;
-use tokio::io::{AsyncWrite, WriteHalf, split};
-use tokio::net::windows::named_pipe::NamedPipeServer;
-use tokio::sync::mpsc::{channel, Receiver};
+use tokio::io::{self, AsyncWrite, AsyncWriteExt, split};
+use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::time::interval;
 use tracing::Instrument;
 use windows_service::define_windows_service;
@@ -125,9 +124,10 @@ async fn process(handle: &ServiceStatusHandle, rx: &mut Receiver<ServiceEvent>) 
 
     let config = connection::init_config(SERVICE_CFG).await?;
     let stream = connection::init_stream(&config).await?;
-    let (mut stream_r, mut stream_w) = split(stream);
+    let (mut stream_r, stream_w) = split(stream);
 
     let (ts, rs) = channel(16);
+    let mut s_send = MessageSender{sender: ts.clone()};
 
     let srv_update = WriterWindows::new(ClientWriter::new(cl.writer()));
 
@@ -135,8 +135,9 @@ async fn process(handle: &ServiceStatusHandle, rx: &mut Receiver<ServiceEvent>) 
     let span_server = tracing::info_span!("run", stream="server");
     let span_client = tracing::info_span!("run", stream="client");
     set_service_state(&handle, ServiceState::Running, 0)?;
+
     tokio::select! {
-        res = client::run(&mut stream_r, ts.clone(), srv_update).instrument(span_server) => res,
+        res = client::run(&mut stream_r, &mut s_send, srv_update).instrument(span_server) => res,
         res = cl.run(ts).instrument(span_client) => res,
         res = ping_sender(ping_w) => res,
         res = stream_writer(rs, stream_w) => res,
@@ -158,17 +159,35 @@ async fn process(handle: &ServiceStatusHandle, rx: &mut Receiver<ServiceEvent>) 
     Ok(())
 }
 
-async fn ping_sender(mut w: Sender<ServerMessage>) -> Result<(),Error> {
+async fn ping_sender(w: Sender<ServerMessage>) -> Result<(),Error> {
     let mut interval = interval(rkvm_net::PING_INTERVAL);
     interval.tick().await;
     loop {
         interval.tick().await;
-        w.send(ServerMessage::Ping).await?
+        w.send(ServerMessage::Ping).await.map_err(|_| Error::Io(io::Error::from(io::ErrorKind::BrokenPipe)))?
     }
 }
 
-async fn stream_writer<W:AsyncWrite>(rx: Receiver<ClientMessage>, stream: W) {
+async fn stream_writer<W:AsyncWrite+Unpin+Send>(mut rx: Receiver<ClientMessage>, mut stream: W) -> Result<(),Error> {
     loop {
+        match rx.recv().await {
+            Some(m) => {
+                m.encode(&mut stream).await?;
+                stream.flush().await?
+            },
+            None => return Ok(())
+        }
+    }
+}
 
+struct MessageSender {
+    sender: Sender<ClientMessage>,
+}
+
+
+#[async_trait]
+impl ClientMesssageWrite for MessageSender {
+    async fn write(&mut self, m: ClientMessage) -> Result<(), Error> {
+        self.sender.send(m).await.map_err(|_| Error::Io(io::Error::from(io::ErrorKind::BrokenPipe)))
     }
 }

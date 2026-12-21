@@ -25,7 +25,7 @@ impl MonitorPlatform for MonitorWindows {
             .ok_or_else(|| Error::new(ErrorKind::BrokenPipe, "Monitor task exited"))?
     }
 
-    async fn update_leds(&mut self, leds: LedState) -> Result<(), Error> {
+    async fn update_leds(&mut self, _leds: LedState) -> Result<(), Error> {
         // TODO update keyboard led
         Ok(())
     }

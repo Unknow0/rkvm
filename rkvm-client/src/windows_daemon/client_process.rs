@@ -1,10 +1,10 @@
-use rkvm_input::windows::writer_simple::WriterWindowsSimple;
-use crate::client::{self, Error};
-use crate::LockWriter;
+use rkvm_net::{ClientMessage, ServerMessage, message::Message};
+use crate::client::Error;
 use std::ffi::{CStr, c_void};
 use std::io::ErrorKind;
 use std::ptr::{addr_of_mut, null_mut};
-use tokio::io::{ReadHalf, WriteHalf, split};
+use tokio::time;
+use tokio::io::{self, AsyncWriteExt, ReadHalf, WriteHalf, split};
 use tokio::net::windows::named_pipe::{ServerOptions, NamedPipeServer};
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::task::JoinHandle;
@@ -144,11 +144,15 @@ fn new_pipe(first: bool) -> Result<NamedPipeServer, Error> {
     }
 }
 
-async fn pipe_writer(rx: Receiver<ServerMessage>, pipe: WriteHalf<NamedPipeServer>) -> Result<(),Error> {
+async fn pipe_writer(mut rx: Receiver<ServerMessage>, mut pipe: WriteHalf<NamedPipeServer>) -> Result<(),Error> {
     loop {
-        let m = rx.recv().await?;
-        m.encode(pipe).await?;
-        pipe.flush().await?
+        match rx.recv().await {
+            Some(m) => {
+                m.encode(&mut pipe).await?;
+                pipe.flush().await?
+            },
+            None => return Ok(())
+        }
     }
 }
 
@@ -177,33 +181,30 @@ impl ClientProcess {
         Ok(ClientProcess{ handle: handle, reader: pipe_r, writer: tx, task: tokio::spawn(pipe_writer(rx, pipe_w)) })
     }
 
-    pub async fn writer(self: &Self) -> Sender<ServerMessage> {
+    pub fn writer(self: &Self) -> Sender<ServerMessage> {
         self.writer.clone()
     }
 
     pub async fn run(self: &mut Self, tx: Sender<ClientMessage>) -> Result<(), Error> {
         loop {
             // we should at least receive a pong every PING_INTERVAL else we assume the client left
-            let response = time::timeout(rkvm_net::PING_INTERVAL + rkvm_net::READ_TIMEOUT, ClientMessage::decode(&mut self.pipe_r))
-                .await;
+            let response = time::timeout(rkvm_net::PING_INTERVAL + rkvm_net::READ_TIMEOUT, ClientMessage::decode(&mut self.reader))
+                .await.map_err(|_| Error::Io(io::Error::new(io::ErrorKind::TimedOut, "Ping timeout")))?;
             match response {
                 Err(e) => {
                     tracing::info!("Client error: {:?}", e);
-                    match e {
-                        Error::Network(ref io) => {
-                            if io.kind() == ErrorKind::UnexpectedEof {
-                                self.restart().await?;
-                                continue;
-                            }
-                        }
-                        _ => {}
+                    if e.kind() == ErrorKind::UnexpectedEof {
+                        self.restart().await?;
+                        continue;
                     }
-                    return Err(e);
+                    return Err(Error::Io(e));
                 }
-                Ok(response) => {
-                    match response {
+                Ok(m) => {
+                    match m {
                         ClientMessage::Pong => {},
-                        ClientMessage::State {  } => tx.send(response).await?,
+                        ClientMessage::State { leds: _ } => {
+                            tx.send(m).await.map_err(|_| Error::Io(io::Error::from(io::ErrorKind::BrokenPipe)))?
+                        }
                     }
                 }
             }
@@ -211,7 +212,7 @@ impl ClientProcess {
     }
 
     pub fn stop(self: &Self) {
-        task.abort();
+        self.task.abort();
         unsafe {
             let _ = TerminateProcess(self.handle, 0);
             let _ = CloseHandle(self.handle);
@@ -228,7 +229,9 @@ impl ClientProcess {
         let (pipe_r, pipe_w) = split(pipe);
         self.handle = handle;
         self.reader = pipe_r;
-        self.task = tokio::spawn(pipe_writer(pipe_w));
+        let (tx, rx) = channel(16);
+        self.writer = tx;
+        self.task = tokio::spawn(pipe_writer(rx, pipe_w));
         Ok(())
     }
 }

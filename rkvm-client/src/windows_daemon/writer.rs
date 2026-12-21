@@ -1,29 +1,26 @@
-use crate::client::RkvmWriter;
-
 use rkvm_input::writer::EventWriter;
 use rkvm_net::event::Event;
 use rkvm_net::ServerMessage;
 
 use async_trait::async_trait;
 use std::io::Error;
+use tokio::sync::mpsc::Sender;
 
-pub struct ClientWriter<W> {
-    writer: W,
+pub struct ClientWriter {
+    sender: Sender<ServerMessage>,
 }
 
-impl<W> ClientWriter<W>
-where W: RkvmWriter + Send {
-    pub fn new(writer: W) -> Self {
-        ClientWriter { writer: writer }
+impl ClientWriter {
+    pub fn new(sender: Sender<ServerMessage>) -> Self {
+        ClientWriter { sender: sender }
     }
 }
 
 #[async_trait]
-impl<W> EventWriter for ClientWriter<W>
-where W: RkvmWriter + Send {
+impl EventWriter for ClientWriter {
     async fn event(&mut self, id: usize, event: Event) -> Result<(), Error> {
             tracing::debug!("Forward {:?}", event);
-            if let Err(e) = self.writer.send(ServerMessage::Event {id, event}).await {
+            if let Err(e) = self.sender.send(ServerMessage::Event {id, event}).await {
                 tracing::warn!("Failed to send update to client {:?}", e);
             }
             Ok(())
