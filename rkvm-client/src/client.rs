@@ -110,7 +110,8 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
                 let duration = start.elapsed();
                 tracing::debug!(?duration, "Sent pong");
             }
-            Update::Pong => {}
+            Update::State { leds: _ } => {},
+            Update::Pong => {},
         }
     }
 }

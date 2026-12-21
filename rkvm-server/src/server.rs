@@ -22,7 +22,7 @@ use tokio::sync::mpsc::{channel, Sender};
 use tokio_rustls::TlsAcceptor;
 use tracing::Instrument;
 
-use crate::client::{Client, LocalClient, RemoteClient};
+use crate::client::{Client, ClientEvent, LocalClient, RemoteClient};
 use crate::config::ClientConfig;
 use crate::set::Set;
 use crate::state::{KeyAction, KeyPressed, KeyState};
@@ -49,6 +49,8 @@ pub enum ClientError {
     #[error(transparent)]
     Rand(#[from] SysError),
 }
+
+
 
 pub async fn run(
     listen: SocketAddr,
@@ -77,9 +79,11 @@ pub async fn run(
     }
 
     // Insert local client at index 0
-    let mut local_client = LocalClient::new();
     #[cfg(target_os = "linux")]
-    local_client.set_registry(monitor.registry());
+    let local_client = LocalClient::new(monitor.registry());
+    #[cfg(target_os = "windows")]
+    let local_client = LocalClient::new();
+
     let _ = clients.insert(Client::Local(local_client));
 
     // Insert placeholder for static clients
@@ -91,7 +95,7 @@ pub async fn run(
             state.add_action(keys, KeyAction::Goto(idx));
         }
     }
-    let (disconnect_tx, mut disconnect_rx) = channel(16);
+    
     let (client_tx, mut client_rx) = channel(16);
     let mut pending_keys = Vec::new();
     let mut pressed_keys = Vec::new();
@@ -118,18 +122,17 @@ pub async fn run(
 
                 let init_updates = init_updates.iter().map(|(_,u)| u.clone()).collect();
                 let tx = client_tx.clone();
-                let dx = disconnect_tx.clone();
 
                 let span = tracing::info_span!("connection", addr = %addr, idx = %idx);
                 tokio::spawn(async move {
-                    match init_client(idx, addr, stream, acceptor, &password, init_updates, dx.clone()).await {
+                    match init_client(idx, addr, stream, acceptor, &password, init_updates, tx.clone()).await {
                         Ok(c) => {
                             tracing::info!("Client ready");
-                            let _ = tx.send((idx, Client::Remote(c))).await;
+                            let _ = tx.send(ClientEvent::Connected{idx: idx, client: Client::Remote(c)}).await;
                         }
                         Err(e) => {
                             tracing::warn!("Failed to connect client: {:?}", e);
-                            let _ = dx.send((idx, addr)).await;
+                            let _ = tx.send(ClientEvent::Disconnected{idx: idx, addr: addr}).await;
                         }
                     }
                 }.instrument(span));
@@ -197,23 +200,32 @@ pub async fn run(
                     _ => {}
                 }
             }
-            connect = client_rx.recv() => {
-                if let Some((idx, c)) = connect {
-                    clients[idx] = c;
-                }
-            }
-            disconnect  = disconnect_rx.recv() => {
-                if let Some((idx,addr)) = disconnect {
-                    if current == idx {
-                        current = 0;
+            event = client_rx.recv() => {
+                match event {
+                    Some(ClientEvent::Connected{idx, client}) => {
+                        clients[idx] = client;
                     }
-                    if let Some(_) = clients.get(idx) {
-                        if static_client_indices.get(&addr.ip()) == Some(&idx) {
-                            clients[idx] = Client::Reserved;
-                        } else {
-                            clients.remove(idx);
+                    Some(ClientEvent::Disconnected{idx, addr}) => {
+                        if current == idx {
+                            current = 0;
+                        }
+                        if let Some(_) = clients.get(idx) {
+                            if static_client_indices.get(&addr.ip()) == Some(&idx) {
+                                clients[idx] = Client::Reserved;
+                            } else {
+                                clients.remove(idx);
+                            }
                         }
                     }
+                    Some(ClientEvent::LedsUpdate{idx, leds}) => {
+                        if let Some(c) = clients.get_mut(idx) {
+                            c.set_leds(&leds);
+                            if idx == current {
+                                let _ = monitor.update_leds(leds).await;
+                            }
+                        }
+                    }
+                    None => {}
                 }
             }
             _ = &mut pending_timer => {
@@ -289,7 +301,7 @@ async fn switch_client(clients: &mut Slab<Client>, monitor: &mut Monitor, curren
     next
 }
 
-async fn init_client(idx: usize, addr: SocketAddr, stream: TcpStream, acceptor: Option<TlsAcceptor>, password: &str, mut init_updates: VecDeque<Update>, disconnect_tx: Sender<(usize,SocketAddr)>) -> Result<RemoteClient,ClientError> {
+async fn init_client(idx: usize, addr: SocketAddr, stream: TcpStream, acceptor: Option<TlsAcceptor>, password: &str, mut init_updates: VecDeque<Update>, client_tx: Sender<ClientEvent>) -> Result<RemoteClient,ClientError> {
     let (mut stream,leds) = init_connection(stream, acceptor, password).await?;
     loop {
         let update = match init_updates.pop_front() {
@@ -307,7 +319,7 @@ async fn init_client(idx: usize, addr: SocketAddr, stream: TcpStream, acceptor: 
 
         tracing::trace!(duration = ?start.elapsed(), "Wrote an update");
     }
-    Ok(RemoteClient::new(idx, addr, stream, leds, disconnect_tx))
+    Ok(RemoteClient::new(idx, addr, stream, leds, client_tx))
 }
 
 async fn init_connection(stream: TcpStream, acceptor: Option<TlsAcceptor>, password: &str) -> Result<(BufStream<Stream>,LedState), ClientError> {

@@ -52,6 +52,14 @@ pub struct LedState {
     pub scroll_lock: bool,
 }
 
+impl LedState {
+    pub fn set(&mut self, leds: &LedState) {
+        self.num_lock = leds.num_lock;
+        self.caps_lock = leds.caps_lock;
+        self.scroll_lock = leds.scroll_lock;
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone)]
 pub enum Update {
     CreateDevice {
@@ -75,6 +83,7 @@ pub enum Update {
         id: usize,
         event: Event,
     },
+    State{leds: LedState},
     Ping,
     Pong,
 }

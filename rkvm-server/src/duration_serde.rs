@@ -1,24 +1,6 @@
-use serde::{Deserialize, Serializer, Deserializer};
+use serde::{Deserialize, Deserializer};
 use std::str::FromStr;
 use tokio::time::Duration;
-
-pub fn serialize<S>(duration: &Duration, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-    {
-    let nanos = duration.as_nanos();
-    let value = if nanos % 1_000_000_000 == 0 {
-        format!("{}s", nanos / 1_000_000_000)
-    } else if nanos % 1_000_000 == 0 {
-        format!("{}ms", nanos / 1_000_000)
-    } else if nanos % 1_000 == 0 {
-        format!("{}µs", nanos / 1_000)
-    } else {
-        format!("{}ns", nanos)
-    };
-
-    serializer.serialize_str(&value)
-}
 
 pub fn deserialize<'de, D>(deserializer: D) -> Result<Duration, D::Error>
 where
