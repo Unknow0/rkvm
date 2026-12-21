@@ -75,7 +75,7 @@ pub fn init_tracing<P: AsRef<Path>>(log_level: &String, log_file: &Option<P>) {
 pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Result<(), Error> 
     where
         R: AsyncRead + Send + Unpin,
-        W: ClientMesssageWrite,
+        W: ClientMessageWrite,
         H: DeviceWriter {
 
     let mut start = Instant::now();
@@ -115,12 +115,12 @@ pub async fn run<R,W,H>(reader: &mut R, writer: &mut W, mut handler: H) -> Resul
 }
 
 #[async_trait]
-pub trait ClientMesssageWrite {
+pub trait ClientMessageWrite {
     async fn write(&mut self, m: ClientMessage) -> Result<(),Error>;
 }
 
 #[async_trait]
-impl<W> ClientMesssageWrite for W
+impl<W> ClientMessageWrite for W
 where
     W: AsyncWrite + Unpin + Send,
 {

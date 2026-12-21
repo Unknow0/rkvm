@@ -88,7 +88,7 @@ pub enum ServerMessage {
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
 pub enum ClientMessage {
-    State{leds: LedState},
+    LedUpdate(LedState),
     Pong,
 }
 

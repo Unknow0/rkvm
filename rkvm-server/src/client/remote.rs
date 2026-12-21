@@ -86,7 +86,7 @@ impl RemoteClient {
             
             match response {
                 ClientMessage::Pong => {},
-                ClientMessage::State { leds } => {
+                ClientMessage::LedUpdate(leds) => {
                     let _ = client_tx.send(ClientEvent::LedsUpdate { idx: idx, leds }).await;
                 }
             }

@@ -17,7 +17,7 @@ pub async fn init(config_path: &PathBuf) -> Result<(PipeStream, WriterWindowsSim
 }
 
 async fn stream(config_path: &PathBuf) -> Result<PipeStream,Error> {
-    let pipe = loop {
+    let mut pipe = loop {
         match ClientOptions::new().open(config_path.clone())  {
             Ok(client) => break client,
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => (),
@@ -27,6 +27,7 @@ async fn stream(config_path: &PathBuf) -> Result<PipeStream,Error> {
         sleep(Duration::from_millis(50)).await;
     };
     tracing::info!("Pipe connected");
+    ClientMessage::LedUpdate(rkvm_input::led_state()).encode(&mut pipe).await?;
     Ok(PipeStream::new(pipe))
 }
 

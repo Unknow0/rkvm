@@ -5,7 +5,7 @@ mod connection;
 mod stream;
 mod windows_daemon;
 
-use crate::client::{init_tracing, ClientMesssageWrite, Error};
+use crate::client::{init_tracing, ClientMessageWrite, Error};
 use crate::windows_daemon::{writer::ClientWriter, client_process::ClientProcess};
 
 use rkvm_input::windows::writer::WriterWindows;
@@ -186,7 +186,7 @@ struct MessageSender {
 
 
 #[async_trait]
-impl ClientMesssageWrite for MessageSender {
+impl ClientMessageWrite for MessageSender {
     async fn write(&mut self, m: ClientMessage) -> Result<(), Error> {
         self.sender.send(m).await.map_err(|_| Error::Io(io::Error::from(io::ErrorKind::BrokenPipe)))
     }

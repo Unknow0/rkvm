@@ -202,7 +202,7 @@ impl ClientProcess {
                 Ok(m) => {
                     match m {
                         ClientMessage::Pong => {},
-                        ClientMessage::State { leds: _ } => {
+                        ClientMessage::LedState(_) => {
                             tx.send(m).await.map_err(|_| Error::Io(io::Error::from(io::ErrorKind::BrokenPipe)))?
                         }
                     }

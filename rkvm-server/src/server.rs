@@ -218,6 +218,7 @@ pub async fn run(
                         }
                     }
                     Some(ClientEvent::LedsUpdate{idx, leds}) => {
+                        tracing::info!(idx, "leds update {:?}", leds);
                         if let Some(c) = clients.get_mut(idx) {
                             c.set_leds(&leds);
                             if idx == current {
