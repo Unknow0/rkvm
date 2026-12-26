@@ -3,9 +3,12 @@ use crate::client::Error;
 use std::ffi::{CStr, c_void};
 use std::io::ErrorKind;
 use std::ptr::{addr_of_mut, null_mut};
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::time;
 use tokio::io::{self, AsyncWriteExt, ReadHalf, WriteHalf, split};
 use tokio::net::windows::named_pipe::{ServerOptions, NamedPipeServer};
+use tokio::sync::Mutex;
 use tokio::sync::mpsc::{channel, Receiver, Sender};
 use tokio::task::JoinHandle;
 use windows::core::{PCWSTR, PWSTR};
@@ -144,22 +147,31 @@ fn new_pipe(first: bool) -> Result<NamedPipeServer, Error> {
     }
 }
 
-async fn pipe_writer(mut rx: Receiver<ServerMessage>, mut pipe: WriteHalf<NamedPipeServer>) -> Result<(),Error> {
-    loop {
-        match rx.recv().await {
-            Some(m) => {
-                m.encode(&mut pipe).await?;
-                pipe.flush().await?
-            },
-            None => return Ok(())
-        }
-    }
+async fn write_msg(m: ServerMessage, mut pipe: &Arc<Mutext<WriteHalf<NamedPipeServer>>>) -> Result<(), Error> {
+    let w = pipe.lock().await;
+    m.encode(&mut *w).await?;
+    w.flush().await?
 }
+
+async fn pipe_writer(mut rx: Receiver<ServerMessage>, mut pipe: Arc<Mutext<WriteHalf<NamedPipeServer>>>) -> Result<(),Error> {
+    while let Some(m) = rx.recv().await {
+        while let Err(e) = write_msg(m, &pipe).await {
+            if matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe | ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset | ErrorKind::NotConnected | ErrorKind::TimedOut) {
+                tracing::warn!(?e, "Pipe writer failed; retrying after client restart");
+                time::sleep(Duration::from_millis(100)).await;
+            } else {
+                return Err(e);
+            }
+         }
+     }
+    Ok(())
+ }
 
 pub struct ClientProcess {
     handle: HANDLE,
     reader: ReadHalf<NamedPipeServer>,
-    writer: Sender<ServerMessage>,
+    writer: Arc<Mutex<WriteHalf<NamedPipeServer>>>,
+    sender: Sender<ServerMessage>,
     task: JoinHandle<Result<(),Error>>,
 }
 
@@ -171,18 +183,18 @@ impl Drop for ClientProcess {
 
 impl ClientProcess {
     pub async fn new() -> Result<Self,Error> {
-
         let pipe = new_pipe(true)?;
         let connect = pipe.connect();
         let handle = launch_client()?;
         connect.await?;
         let (tx, rx) = channel(16);
         let (pipe_r, pipe_w) = split(pipe);
-        Ok(ClientProcess{ handle: handle, reader: pipe_r, writer: tx, task: tokio::spawn(pipe_writer(rx, pipe_w)) })
+        let pipe_w = Arc::new(Mutex::new(pipe_w));
+        Ok(ClientProcess{ handle: handle, reader: pipe_r, writer: pipe_w, sender: tx, task: tokio::spawn(pipe_writer(rx, pipe_w.clone())) })
     }
 
-    pub fn writer(self: &Self) -> Sender<ServerMessage> {
-        self.writer.clone()
+    pub fn sender(self: &Self) -> Sender<ServerMessage> {
+        self.sender.clone()
     }
 
     pub async fn run(self: &mut Self, tx: Sender<ClientMessage>) -> Result<(), Error> {
@@ -202,7 +214,7 @@ impl ClientProcess {
                 Ok(m) => {
                     match m {
                         ClientMessage::Pong => {},
-                        ClientMessage::LedState(_) => {
+                        ClientMessage::LedUpdate(_) => {
                             tx.send(m).await.map_err(|_| Error::Io(io::Error::from(io::ErrorKind::BrokenPipe)))?
                         }
                     }
@@ -227,11 +239,10 @@ impl ClientProcess {
         connect.await?;
 
         let (pipe_r, pipe_w) = split(pipe);
+        let pipe_w = Arc::new(Mutex::new(pipe_w));
         self.handle = handle;
         self.reader = pipe_r;
-        let (tx, rx) = channel(16);
-        self.writer = tx;
-        self.task = tokio::spawn(pipe_writer(rx, pipe_w));
+        *self.writer.lock().await = pipe_w.clone();
         Ok(())
     }
 }

@@ -1,5 +1,6 @@
 use crate::client::Error;
 use rkvm_input::windows::writer_simple::WriterWindowsSimple;
+use rkvm_net::{ClientMessage, message::Message};
 
 use std::path::PathBuf;
 use std::pin::Pin;

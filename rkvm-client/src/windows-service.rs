@@ -129,9 +129,9 @@ async fn process(handle: &ServiceStatusHandle, rx: &mut Receiver<ServiceEvent>) 
     let (ts, rs) = channel(16);
     let mut s_send = MessageSender{sender: ts.clone()};
 
-    let srv_update = WriterWindows::new(ClientWriter::new(cl.writer()));
+    let srv_update = WriterWindows::new(ClientWriter::new(cl.sender()));
 
-    let ping_w = cl.writer();
+    let ping_w = cl.sender();
     let span_server = tracing::info_span!("run", stream="server");
     let span_client = tracing::info_span!("run", stream="client");
     set_service_state(&handle, ServiceState::Running, 0)?;
